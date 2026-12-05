@@ -215,7 +215,7 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     await appFrame.locator('a[aria-label="Library"]').waitFor({ timeout: 8000 });
     await tool("open_screen", {});
     await input({});
-    await appFrame.locator('a[aria-label="All"][aria-current]:not([aria-current="false"])').waitFor({ timeout: 8000 });
+    await appFrame.locator('a[aria-label="Library"][aria-current]:not([aria-current="false"])').waitFor({ timeout: 8000 });
     await appFrame.locator('a[aria-label="Presentations"]').click();
     await appFrame.waitForFunction((id) => [...document.querySelectorAll<HTMLImageElement>(`[data-tile="${id}"] .screens-thumb img`)].some((img) => img.currentSrc.startsWith("data:") && img.naturalWidth > 0), deck.id, { timeout: 15000 });
     await page.evaluate(() => new Promise<void>((resolve, reject) => {

@@ -1,4 +1,4 @@
-// The library shell: sidebar, the grid views (All, a folder, Media, Archive), the focused media view, and the Screen view
+// The library shell: sidebar, the grid views (Library, a folder, Media, Archive), the focused media view, and the Screen view
 // with its minimized sidebar and Media drawer. One LibraryClient serves every view, so switching views reads no document.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -168,7 +168,7 @@ function Sidebar({ ctx, route, floating, onClose }: { ctx: Ctx; route: Route; fl
         {!floating && <button className="button small screens-library-nav" aria-label="Library navigation" aria-haspopup="menu" onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           ctx.setMenu({ x: r.left, y: r.bottom + 4, items: [
-            { label: "All", run: () => navigate({ kind: "all" }) },
+            { label: "Library", run: () => navigate({ kind: "all" }) },
             ...LAYOUT_ROWS.map((row) => ({ label: row.title, run: () => navigate({ kind: row.route }) })),
             { label: "Media", run: () => navigate({ kind: "media" }) },
             { label: "Archive", run: () => navigate({ kind: "archive" }) },
@@ -185,7 +185,7 @@ function Sidebar({ ctx, route, floating, onClose }: { ctx: Ctx; route: Route; fl
           {suggestions.map((s) => <button key={s} role="option" className="screens-token" onClick={() => setQuery([...search.split(/\s+/).slice(0, -1), s].join(" ") + " ")}>{s}</button>)}
         </div>
       )}
-      <a className="nav-row" href="/" aria-label="All" aria-current={here({ kind: "all" })} ref={moveTo(null, "All")}><Icon name="grid" />All<span className="count">{counts.all || ""}</span></a>
+      <a className="nav-row" href="/" aria-label="Library" aria-current={here({ kind: "all" })} ref={moveTo(null, "Library")}><Icon name="grid" />Library<span className="count">{counts.all || ""}</span></a>
       <div className="sidebar-group">
         <div className="sidebar-group-title">Folders</div>
         {folders.map((f) => (
@@ -258,8 +258,8 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
     seen.current = new Set(ids);
   }, [cat]);
 
-  if (route.kind === "folder" && !folder) return <main className="screens-main"><div className="screens-center"><div className="empty-state"><h2>This folder is gone</h2><a className="button" href="/">All</a></div></div></main>;
-  const title = row ? row.title : route.kind === "all" ? "All" : route.kind === "media" ? "Media" : route.kind === "archive" ? "Archive" : folder!.name;
+  if (route.kind === "folder" && !folder) return <main className="screens-main"><div className="screens-center"><div className="empty-state"><h2>This folder is gone</h2><a className="button" href="/">Library</a></div></div></main>;
+  const title = row ? row.title : route.kind === "all" ? "Library" : route.kind === "media" ? "Media" : route.kind === "archive" ? "Archive" : folder!.name;
   const ids = tiles.map((t) => t.id);
   const chosen = ids.filter((id) => sel.selection.has(id));
   const archiving = route.kind !== "archive";
@@ -322,7 +322,7 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
   }, [media]);
 
   const menuFor = (i: number, x: number, y: number) => {
-    const t = tiles[i]!, s = selRef.current.selection.has(t.id) ? [...selRef.current.selection] : [t.id];
+    const t = tiles[i]!, s = sel.selection.has(t.id) ? chosen : [t.id];
     const items: MenuItem[] = [];
     if (route.kind === "archive") {
       items.push({ label: "Restore", run: () => restore(s) }, { sep: true }, { label: `Delete permanently${s.length > 1 ? ` (${s.length})` : ""}`, danger: true, kbd: "⌘⌫", run: () => purge(s) });
@@ -345,8 +345,9 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
     ctx.setMenu({ x, y, items });
   };
 
-  const payload = (sel: readonly string[]): DragPayload | null => {
+  const payload = (selection: readonly string[]): DragPayload | null => {
     if (route.kind === "archive") return null;
+    const sel = selection.filter((id) => ids.includes(id));
     const kinds = new Set(sel.map((id) => (cat.folders[id] ? "folder" : cat.media[id] ? "media" : "screen")));
     const kind = kinds.size === 1 ? ([...kinds][0] as DragPayload["kind"]) : "screen";
     return { kind, ids: sel, from: "grid", ...(kind === "media" ? { images: ctx.imagesOf(sel) } : {}) };
@@ -354,7 +355,7 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
 
   const onKey = (e: React.KeyboardEvent, i: number): boolean => {
     const mod = e.metaKey || e.ctrlKey, t = tiles[i];
-    const s = [...selRef.current.selection];
+    const s = chosen;
     if ((e.key === "Backspace" || e.key === "Delete") && s.length) {
       if (route.kind === "archive") { if (mod) purge(s); } else archive(s);
       return true;
@@ -368,8 +369,11 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
     return false;
   };
 
+  const resultFolder = (t: Tile) => route.kind === "all" && search.trim() && t.kind === "screen" && t.folderId
+    ? cat.folders[t.folderId]?.name : undefined;
+
   const render = (t: Tile, c: { selected: boolean; focused: boolean }) => (
-    <TileView t={t} ctx={ctx} archived={route.kind === "archive"} renaming={renaming === t.id} renameDraft={renameDraft} onRenameCancel={() => { setRenaming(null); setRenameDraft(null); }} fresh={fresh.has(t.id)} onRename={(v) => rename(t, v)} selected={c.selected} />
+    <TileView t={t} ctx={ctx} folderName={resultFolder(t)} archived={route.kind === "archive"} renaming={renaming === t.id} renameDraft={renameDraft} onRenameCancel={() => { setRenaming(null); setRenameDraft(null); }} fresh={fresh.has(t.id)} onRename={(v) => rename(t, v)} selected={c.selected} />
   );
 
   return (
@@ -404,7 +408,10 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
           {route.kind === "archive" && tiles.length > 0 && <button className="button small screens-danger" onClick={() => purge("all")}>Delete all</button>}
         </div>
       </header>
-      <Grid ref={grid} items={tiles} idOf={(t) => t.id} labelOf={(t) => (t.kind === "folder" ? t.name : t.title)} render={render} label_={title}
+      <Grid ref={grid} items={tiles} idOf={(t) => t.id} labelOf={(t) => {
+        const folderName = resultFolder(t);
+        return t.kind === "folder" ? t.name : folderName ? `${t.title}, ${folderName}` : t.title;
+      }} render={render} label_={title}
         tile={density} aspect={media ? 1 : row ? pageAspect(row.layout) : 0.75} label={media ? 0 : 40} gap={media ? 4 : 16}
         className={media ? "media" : ""} sel={sel} onSel={setSel} onOpen={(i) => open(tiles[i]!, i)} onMenu={menuFor} payload={payload}
         selectMode={selectMode} initialScroll={mem.scroll} onScroll={(t) => { scroll.current = t; }} onKey={onKey}
@@ -432,8 +439,11 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
 }
 const state = (lib: LibraryClient) => lib.get();
 
-function TileView({ t, ctx, archived, renaming, renameDraft, fresh, onRename, onRenameCancel, selected }: { t: Tile; ctx: Ctx; archived: boolean; renaming: boolean; renameDraft: string | null; fresh: boolean; onRename: (v: string) => void; onRenameCancel: () => void; selected: boolean }) {
+function TileView({ t, ctx, folderName, archived, renaming, renameDraft, fresh, onRename, onRenameCancel, selected }: { t: Tile; ctx: Ctx; folderName?: string; archived: boolean; renaming: boolean; renameDraft: string | null; fresh: boolean; onRename: (v: string) => void; onRenameCancel: () => void; selected: boolean }) {
   const name = t.kind === "folder" ? t.name : t.title;
+  const meta = t.kind === "folder" ? count(t.count, "Screen") : t.kind === "screen"
+    ? t.damaged ? [folderName, "Damaged"].filter(Boolean).join(" · ") : folderName ?? (archived ? "Screen" : ago(t.openedAt))
+    : "Media";
   // Screens accept media; folders accept Screens.
   const target = archived ? undefined : t.kind === "screen"
     ? dropTarget({ accepts: (p) => (p.kind === "media" ? `Add to ${t.title}` : null), drop: (p) => ctx.addToScreen(t.id, p.images ?? []) })
@@ -451,7 +461,7 @@ function TileView({ t, ctx, archived, renaming, renameDraft, fresh, onRename, on
       {t.kind !== "media" || archived ? (
         <div className={`screens-tile-label${renaming ? " renaming" : ""}`}>
           {renaming ? <RenameInput initial={renameDraft ?? name} onDone={onRename} onCancel={onRenameCancel} /> : <div className="screen-card-name">{name}</div>}
-          <div className="screen-card-meta">{t.kind === "folder" ? count(t.count, "Screen") : t.kind === "screen" ? (t.damaged ? "Damaged" : archived ? "Screen" : ago(t.openedAt)) : "Media"}</div>
+          <div className="screen-card-meta screens-ellipsis" title={folderName}>{meta}</div>
         </div>
       ) : renaming ? <div className="screens-tile-label"><RenameInput initial={renameDraft ?? name} onDone={onRename} onCancel={onRenameCancel} /></div> : null}
     </div>

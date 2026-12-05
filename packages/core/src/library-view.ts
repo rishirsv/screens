@@ -117,7 +117,7 @@ const folderTile = (f: FolderEntry, inside: readonly ScreenEntry[]): Tile =>
 
 const matches = (title: string, text: string) => !text || title.toLowerCase().includes(text.toLowerCase());
 
-/** The grid for one sidebar scope. All: live folders, then every live Screen. */
+/** The grid for one sidebar scope. Library: live folders and top-level Screens, or library-wide matches. */
 export function libraryView(cat: LibraryCatalog, o: { readonly scope: Scope; readonly sort: ScreenSort | MediaSort; readonly text?: string }): readonly Tile[] {
   const text = o.text?.trim() ?? "";
   const ssort: ScreenSort = o.sort === "added" ? "last-opened" : o.sort === "name" ? "name" : (o.sort as ScreenSort);
@@ -139,7 +139,7 @@ export function libraryView(cat: LibraryCatalog, o: { readonly scope: Scope; rea
       const live = screensIn(cat, null, ssort), groups = byFolder(live);
       const folders = Object.values(cat.folders).filter((f) => f.archivedAt === null && matches(f.name, text));
       folders.sort((a, b) => a.name.localeCompare(b.name) || cmpId(a.id, b.id));
-      return [...folders.map((f) => folderTile(f, groups.get(f.id) ?? [])), ...live.filter((s) => matches(s.facts.title, text)).map(screenTile)];
+      return [...folders.map((f) => folderTile(f, groups.get(f.id) ?? [])), ...live.filter((s) => text ? matches(s.facts.title, text) : s.folderId === null).map(screenTile)];
     }
   }
 }
@@ -153,7 +153,7 @@ export function sidebarCounts(cat: LibraryCatalog): SidebarCounts {
   for (const f of Object.values(cat.folders)) { if (f.archivedAt === null) folders[f.id] = 0; else archive++; }
   for (const s of Object.values(cat.screens)) {
     if (isScreenArchived(cat, s.id)) { if (s.archivedAt !== null && !(s.folderId && cat.folders[s.folderId]?.archivedAt)) archive++; continue; }
-    all++;
+    if (s.folderId === null) all++;
     if (s.facts.layout) layouts[s.facts.layout]++;
     if (s.folderId !== null && folders[s.folderId] !== undefined) folders[s.folderId]++;
   }

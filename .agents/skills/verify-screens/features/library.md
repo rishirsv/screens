@@ -18,7 +18,7 @@ The library holds every Screen, flat folders of Screens, one Media collection of
 
 ## How to get to it (user POV)
 
-- The back button in a Screen opens the library. The sidebar lists All, the folders, Media and Archive. In a Screen the sidebar starts minimized behind its button, and the Media button opens the drawer.
+- The back button in a Screen opens the library. Library shows folders and top-level Screens. Searching from Library also finds filed Screens and shows their folder names. In a Screen the sidebar starts minimized behind its button, and the Media button opens the drawer.
 - Agents call `list_screens`, `list_folders`, `create_folder`, `move_screens`, `archive`, `restore`, `add_media`, `search_media`, `get_media` and `update_media`.
 
 ## Driving it with screens-cli
