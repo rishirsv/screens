@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type PointerEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, type PointerEvent } from "react";
 import type { Point, Rect } from "@screens/core";
 import { boundsOf, containsPoint, strokeBounds, strokePath, viewportWorldRect, type BaseDoc } from "../engine/index.ts";
 import type { CanvasRuntime } from "./runtime.ts";
@@ -12,33 +12,51 @@ function mapBounds(content: Rect | null, viewport: Rect): Rect {
   return { x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h };
 }
 
-export function Minimap({ rt, doc }: { rt: CanvasRuntime; doc: BaseDoc }) {
+export const Minimap = memo(function Minimap({ rt, doc }: { rt: CanvasRuntime; doc: BaseDoc }) {
   const svg = useRef<SVGSVGElement>(null);
   const outline = useRef<SVGRectElement>(null);
   const projection = useRef<Rect | null>(null);
   const drag = useRef<{ id: number; bounds: Rect; offset: Point } | null>(null);
-  const items = doc.items.filter((it) => !it.removing);
-  const ink = doc.strokes.filter((s) => !s.removing && s.anchor.kind === "world" && s.points.length > 0);
-  const content = boundsOf([...items.map((it) => it.rect), ...ink.map((s) => strokeBounds(s.points, s.size))]);
+  const lastViewBox = useRef("");
+  const lastViewport = useRef<Rect | null>(null);
+  const paintRef = useRef<() => void>(() => {});
 
-  const paint = () => {
-    const map = svg.current, rect = outline.current;
-    if (!map || !rect) return;
-    const viewport = viewportWorldRect(rt.view.camera, rt.view.viewport);
-    if (viewport.w <= 0 || viewport.h <= 0) return;
-    // Keep the map still under a captured pointer while the camera moves.
-    const bounds = drag.current?.bounds ?? mapBounds(content, viewport);
-    projection.current = bounds;
-    map.setAttribute("viewBox", `${bounds.x} ${bounds.y} ${bounds.w} ${bounds.h}`);
-    rect.setAttribute("x", String(viewport.x));
-    rect.setAttribute("y", String(viewport.y));
-    rect.setAttribute("width", String(viewport.w));
-    rect.setAttribute("height", String(viewport.h));
-  };
+  const { content, shapes } = useMemo(() => {
+    const items = doc.items.filter((it) => !it.removing);
+    const ink = doc.strokes.filter((s) => !s.removing && s.anchor.kind === "world" && s.points.length > 0);
+    const content = boundsOf([...items.map((it) => it.rect), ...ink.map((s) => strokeBounds(s.points, s.size))]);
+    const shapes = <>
+      {items.map(({ id, rect: r }) => <rect key={id} className="screens-minimap-item" x={r.x} y={r.y} width={r.w} height={r.h} />)}
+      {ink.map((s) => <path key={s.id} d={strokePath(s.points, s.size)} fill={s.color} />)}
+    </>;
+    return { content, shapes };
+  }, [doc.items, doc.strokes]);
+
   useLayoutEffect(() => {
+    const paint = () => {
+      const map = svg.current, rect = outline.current;
+      if (!map || !rect) return;
+      const viewport = viewportWorldRect(rt.view.camera, rt.view.viewport);
+      if (viewport.w <= 0 || viewport.h <= 0) return;
+      // Keep the map still under a captured pointer while the camera moves.
+      const bounds = drag.current?.bounds ?? mapBounds(content, viewport);
+      projection.current = bounds;
+      const vb = `${bounds.x} ${bounds.y} ${bounds.w} ${bounds.h}`;
+      if (vb !== lastViewBox.current) {
+        lastViewBox.current = vb;
+        map.setAttribute("viewBox", vb);
+      }
+      const prev = lastViewport.current;
+      if (!prev || prev.x !== viewport.x) rect.setAttribute("x", String(viewport.x));
+      if (!prev || prev.y !== viewport.y) rect.setAttribute("y", String(viewport.y));
+      if (!prev || prev.w !== viewport.w) rect.setAttribute("width", String(viewport.w));
+      if (!prev || prev.h !== viewport.h) rect.setAttribute("height", String(viewport.h));
+      lastViewport.current = viewport;
+    };
+    paintRef.current = paint;
     paint();
     return rt.onPaint(paint);
-  });
+  }, [rt, content]);
 
   const worldPoint = (e: PointerEvent<SVGSVGElement>, b: Rect): Point => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -66,17 +84,16 @@ export function Minimap({ rt, doc }: { rt: CanvasRuntime; doc: BaseDoc }) {
   const end = (e: PointerEvent<SVGSVGElement>) => {
     if (drag.current?.id !== e.pointerId) return;
     drag.current = null;
-    paint();
+    paintRef.current();
   };
 
   return (
     <div className="chrome screens-minimap">
       <svg ref={svg} width={WIDTH} height={HEIGHT} preserveAspectRatio="none" role="img" aria-label="Canvas overview"
         onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}>
-        {items.map(({ id, rect: r }) => <rect key={id} className="screens-minimap-item" x={r.x} y={r.y} width={r.w} height={r.h} />)}
-        {ink.map((s) => <path key={s.id} d={strokePath(s.points, s.size)} fill={s.color} />)}
+        {shapes}
         <rect ref={outline} className="screens-minimap-viewport" vectorEffect="non-scaling-stroke" />
       </svg>
     </div>
   );
-}
+});

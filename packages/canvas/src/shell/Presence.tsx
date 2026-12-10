@@ -1,7 +1,7 @@
 // Agents on the canvas: cursors, target rings, captions, placeholders for objects on their way, the roster, off-screen
 // markers and the live region. Draws presence only; a placeholder is never a saved item (dashed means not saved).
 
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Participant, ScreenState } from "@screens/client";
 import type { ItemId, Rect } from "@screens/core";
 import type { DisplayItem } from "../engine/index.ts";
@@ -11,6 +11,12 @@ import { Icon } from "./icons.tsx";
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const initial = (name: string) => name.trim().charAt(0).toUpperCase() || "?";
+const itemMaps = new WeakMap<readonly DisplayItem[], ReadonlyMap<ItemId, DisplayItem>>();
+function byIdOf(items: readonly DisplayItem[]): ReadonlyMap<ItemId, DisplayItem> {
+  let m = itemMaps.get(items);
+  if (!m) { m = new Map(items.map((it) => [it.id, it])); itemMaps.set(items, m); }
+  return m;
+}
 
 /** Re-renders when the next participant crosses the idle line, so faded cursors need no message from the service. */
 function useIdleClock(roster: readonly Participant[], skew: number): number {
@@ -40,7 +46,7 @@ export const PresenceLayer = memo(function PresenceLayer({ rt, roster, skew, ite
   rt: CanvasRuntime; roster: readonly Participant[]; skew: number; items: readonly DisplayItem[]; hidden: ReadonlySet<string>;
   drafts: ScreenState["drafts"]; following: string | null;
 }) {
-  const byId = new Map(items.map((it) => [it.id, it]));
+  const byId = byIdOf(items);
   const now = useIdleClock(roster, skew);
   const placed = place(roster, byId);
   const reveals = useReveals(roster, byId);
@@ -211,10 +217,10 @@ function Cursor({ rt, p, anchor, slot, idle }: { rt: CanvasRuntime; p: Participa
 }
 
 /** Stage overlay: off-screen markers, the Follow border and the live region. */
-export function PresenceOverlay({ rt, roster, items, following }: { rt: CanvasRuntime; roster: readonly Participant[]; items: readonly DisplayItem[]; following: string | null }) {
-  const byId = new Map(items.map((it) => [it.id, it]));
+export const PresenceOverlay = memo(function PresenceOverlay({ rt, roster, items, following }: { rt: CanvasRuntime; roster: readonly Participant[]; items: readonly DisplayItem[]; following: string | null }) {
+  const byId = byIdOf(items);
   const live = useAnnouncements(roster, byId);
-  const anchors = new Map(roster.map((p) => [p.id, anchorOf(p, byId)]));
+  const anchors = useMemo(() => new Map(roster.map((p) => [p.id, anchorOf(p, byId)])), [roster, byId]);
   const followed = roster.find((p) => p.id === following);
   return (
     <>
@@ -223,16 +229,16 @@ export function PresenceOverlay({ rt, roster, items, following }: { rt: CanvasRu
       <div className="sr-only" role="status" aria-live="polite" data-presence-live>{live}</div>
     </>
   );
-}
+});
 
 /** The roster, in the top-right chrome: faces, then one row per agent. A row follows its agent (click again to stop);
  *  the eye hides its cursor. */
-export function PresenceRoster({ rt, roster, skew, items, following, hidden }: {
+export const PresenceRoster = memo(function PresenceRoster({ rt, roster, skew, items, following, hidden }: {
   rt: CanvasRuntime; roster: readonly Participant[]; skew: number; items: readonly DisplayItem[]; following: string | null; hidden: ReadonlySet<string>;
 }) {
   const [open, setOpen] = useState(false);
   const now = useIdleClock(roster, skew);
-  const byId = new Map(items.map((it) => [it.id, it]));
+  const byId = byIdOf(items);
   const faces = roster.slice(0, 5), more = roster.length - faces.length;
   return (
       <div className="presence-roster">
@@ -261,13 +267,14 @@ export function PresenceRoster({ rt, roster, skew, items, following, hidden }: {
         )}
       </div>
   );
-}
+});
 
 /** Markers at the stage edge for active participants whose work is out of view. Positioned on every camera paint, outside React. */
 function Pips({ rt, roster, anchors }: { rt: CanvasRuntime; roster: readonly Participant[]; anchors: ReadonlyMap<string, Anchor | null> }) {
   const refs = useRef(new Map<string, HTMLButtonElement>());
-  const active = roster.filter((p) => anchors.get(p.id) && (p.call || p.status || p.incoming));
+  const active = useMemo(() => roster.filter((p) => anchors.get(p.id) && (p.call || p.status || p.incoming)), [roster, anchors]);
   useLayoutEffect(() => {
+    if (!active.length) return;
     const paint = () => {
       const { x: cx, y: cy, z } = rt.view.camera, { width: W, height: H } = rt.view.viewport, m = 16;
       for (const p of active) {
@@ -283,7 +290,7 @@ function Pips({ rt, roster, anchors }: { rt: CanvasRuntime; roster: readonly Par
     };
     paint();
     return rt.onPaint(paint);
-  });
+  }, [rt, active, anchors]);
   return <>{active.map((p) => (
     <button key={p.id} ref={(el) => { if (el) refs.current.set(p.id, el); else refs.current.delete(p.id); }} className="presence-pip" data-presence-pip={p.name}
       aria-label={`Show ${p.name}, off screen`} style={{ "--pc": colorOf(p) } as CSSProperties}

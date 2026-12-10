@@ -76,32 +76,56 @@ export function CommentOverlay({ rt, doc, view }: { rt: CanvasRuntime; doc: Base
     const inset = parseFloat(tokens.getPropertyValue("--chrome-inset"));
     const gap = parseFloat(tokens.getPropertyValue("--space-1"));
     const pinSize = parseFloat(tokens.getPropertyValue("--control-md"));
+    const OBSTACLES = ".screens-right, .screens-tools, .screens-zoom, .screens-pages-controls, .screens-canvas-head";
+    const measure = () => {
+      const origin = stage.getBoundingClientRect();
+      const obstacles = [...stage.querySelectorAll<HTMLElement>(OBSTACLES)]
+        .filter((e) => e.offsetWidth && e.offsetHeight)
+        .map((e) => { const r = e.getBoundingClientRect(); return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height }; });
+      return { stageW: stage.clientWidth, stageH: stage.clientHeight, w: el.offsetWidth, h: el.offsetHeight, obstacles };
+    };
+    let layout = measure();
+    let lastVis = "", lastTransform = "", lastCompact: boolean | null = null;
     const paint = () => {
       const v = rt.view, source = v.comment.draft ?? (v.comment.activeThreadId ? rt.doc().threadById.get(v.comment.activeThreadId) : null);
       const gesture = v.gesture;
       const items = renderDocOf(rt.doc(), gesture?.kind === "item-drag" || gesture?.kind === "item-resize" ? gesture.preview : null);
       const p = source && threadPoint(source, (id) => items.byId.get(id)?.rect);
-      if (!p) { el.style.visibility = "hidden"; return; }
+      if (!p) {
+        if (lastVis !== "hidden") { lastVis = "hidden"; el.style.visibility = "hidden"; }
+        return;
+      }
+      const { stageW, stageH, w, h, obstacles } = layout;
       const compact = v.viewport.width <= 700;
       const active = !v.comment.draft && v.comment.activeThreadId ? items.threadById.get(v.comment.activeThreadId) : undefined;
       const anchor = active ? presentThread(active, v, items).point ?? p : p;
       const x = v.camera.x + anchor.x * v.camera.z, y = v.camera.y + anchor.y * v.camera.z;
-      el.style.visibility = compact || (x >= 0 && y >= 0 && x <= stage.clientWidth && y <= stage.clientHeight) ? "visible" : "hidden";
-      if (compact) { el.style.left = ""; el.style.top = ""; return; }
-      const w = el.offsetWidth, h = el.offsetHeight;
-      const clampX = (n: number) => Math.max(inset, Math.min(n, stage.clientWidth - w - inset));
-      const clampY = (n: number) => Math.max(inset, Math.min(n, stage.clientHeight - h - inset));
-      const origin = stage.getBoundingClientRect();
-      const obstacles = [...stage.querySelectorAll<HTMLElement>(".screens-right, .screens-tools, .screens-zoom, .screens-pages-controls, .screens-canvas-head")]
-        .filter((e) => e.offsetWidth && e.offsetHeight).map((e) => { const r = e.getBoundingClientRect(); return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height }; });
+      const vis = compact || (x >= 0 && y >= 0 && x <= stageW && y <= stageH) ? "visible" : "hidden";
+      if (vis !== lastVis) { lastVis = vis; el.style.visibility = vis; }
+      if (compact) {
+        if (lastCompact !== true) {
+          lastCompact = true; lastTransform = "";
+          el.style.left = ""; el.style.top = ""; el.style.transform = "";
+        }
+        return;
+      }
+      if (lastCompact !== false) {
+        lastCompact = false;
+        el.style.left = "0px"; el.style.top = "0px";
+      }
+      const clampX = (n: number) => Math.max(inset, Math.min(n, stageW - w - inset));
+      const clampY = (n: number) => Math.max(inset, Math.min(n, stageH - h - inset));
       const candidates = [[x + pinSize + gap, y - pinSize], [x - w - gap, y - pinSize], [x + pinSize + gap, y - h], [x - w - gap, y - h], [x, y + gap]];
       const positions = candidates.map(([a, b]) => ({ x: clampX(a!), y: clampY(b!) }));
-      const at = positions.find((p) => !obstacles.some((r) => p.x < r.x + r.w + gap && p.x + w + gap > r.x && p.y < r.y + r.h + gap && p.y + h + gap > r.y)) ?? positions[0]!;
-      el.style.left = `${at.x}px`; el.style.top = `${at.y}px`;
+      const at = positions.find((pos) => !obstacles.some((r) => pos.x < r.x + r.w + gap && pos.x + w + gap > r.x && pos.y < r.y + r.h + gap && pos.y + h + gap > r.y)) ?? positions[0]!;
+      const tf = `translate3d(${at.x}px, ${at.y}px, 0)`;
+      if (tf !== lastTransform) { lastTransform = tf; el.style.transform = tf; }
     };
     paint();
-    const unsub = rt.onPaint(paint), ro = new ResizeObserver(paint);
+    const unsub = rt.onPaint(paint);
+    const ro = new ResizeObserver(() => { layout = measure(); paint(); });
     ro.observe(el); ro.observe(stage);
+    for (const o of stage.querySelectorAll<HTMLElement>(OBSTACLES)) ro.observe(o);
     return () => { unsub(); ro.disconnect(); };
   }, [rt, visible, t, draft, view.comment.panelOpen, view.viewport.width]);
   useEffect(() => {
