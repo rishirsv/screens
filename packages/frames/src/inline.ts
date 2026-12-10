@@ -9,6 +9,8 @@ const normalize = (from: string, ref: string): string => {
   return parts.join("/");
 };
 const base64 = (bytes: Uint8Array): string => {
+  const toBase64 = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (typeof toBase64 === "function") return toBase64.call(bytes);
   let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 };

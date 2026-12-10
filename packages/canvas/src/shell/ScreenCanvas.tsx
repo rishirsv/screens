@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ScreenClient } from "@screens/client";
 import { inlineBundle, HOST_CSP } from "@screens/frames/inline";
-import { imageDataUrl } from "./content.tsx";
+import { appImageCache, appSrcdocCache, imageDataUrl } from "./content.tsx";
 import { opening } from "./opening.ts";
 import {
   HANDLES, PENCIL_COLORS, PRESENT_KEYS, PRESENT_PRELOAD, boundsOf, copyableItem, nextItem, PENCIL_SIZES, TOOLS, policyOf, presentFrame, presentIndex, presentThread, renderDocOf, slotBar, strokeBounds, strokePath,
@@ -371,7 +371,8 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
   const posterKey = saved ? `${saved.contentVersion}:${saved.width}x${saved.height}` : null;
   const sizedHash = renderedPoster?.key === posterKey ? renderedPoster.hash : null;
   const imageHash = item.kind === "reference-image" ? item.assetHash : sizedHash ?? item.posterHash;
-  const contentUrl = content?.hash === imageHash ? content.url : null;
+  const cachedContentUrl = bridge && imageHash && !(item.kind === "reference-image" && item.sync !== "committed") ? appImageCache.get(imageHash) : null;
+  const contentUrl = cachedContentUrl ?? (content?.hash === imageHash ? content.url : null);
   const posterSrc = imageHash ? (bridge ? contentUrl : `/content/${imageHash}`) : !bridge && saved
     ? `/poster/${rt.client.screenId}/${item.id}/${saved.contentVersion}?s=${saved.width}x${saved.height}` : null;
   // Allow for rounding to a whole image pixel when comparing a reduced poster with its frame.
@@ -392,27 +393,41 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
   }, [bridge, item.id, item.posterHash, item.contentVersion, posterKey, sizedHash, needsSizedPoster, rt]);
   useEffect(() => {
     if (!bridge || !imageHash || (item.kind === "reference-image" && item.sync !== "committed")) { setContent(null); return; }
+    if (cachedContentUrl !== null) return;
     let active = true;
     const start = opening?.now();
-    rt.client.readContent(imageHash).then((bytes) => {
+    appImageCache.load(imageHash, async () => {
+      const bytes = await rt.client.readContent(imageHash);
       opening?.duration("poster.bytes", start, { itemId: item.id, bytes: bytes.byteLength });
-      if (active) { const encode = opening?.now(); const url = imageDataUrl(bytes); opening?.duration("poster.data-url", encode, { itemId: item.id, bytes: bytes.byteLength }); setContent({ hash: imageHash, url }); }
-    }).catch(() => { opening?.mark("poster.failed", { itemId: item.id }); });
+      const encode = opening?.now();
+      const url = imageDataUrl(bytes);
+      opening?.duration("poster.data-url", encode, { itemId: item.id, bytes: bytes.byteLength });
+      return url;
+    }).then((url) => { if (active) setContent({ hash: imageHash, url }); })
+      .catch(() => { opening?.mark("poster.failed", { itemId: item.id }); });
     return () => { active = false; };
   }, [bridge, imageHash, item.kind, item.sync, rt]);
+  const cachedSrcdocHtml = bridge && live && item.contentVersion ? appSrcdocCache.get(item.contentVersion) : null;
+  const resolvedSrcdoc = cachedSrcdocHtml ?? (srcdoc?.version === item.contentVersion ? srcdoc.html : null);
   useEffect(() => {
     if (!bridge || !live || savedItem?.kind !== "html-snapshot" || savedItem.contentVersion !== item.contentVersion) { setSrcdoc(null); return; }
+    if (cachedSrcdocHtml !== null) return;
+    const version = savedItem.contentVersion;
     let active = true;
     const run = async () => {
-      const readStart = opening?.now();
-      const entries = await Promise.all(Object.values(savedItem.assetManifest).map(async (a) => [a.hash, await rt.client.readContent(a.hash)] as const));
-      opening?.duration("bundle.read", readStart, { itemId: item.id, gen, files: entries.length, bytes: entries.reduce((n, [, b]) => n + b.byteLength, 0) });
-      const files = new Map(entries);
-      const inlineStart = opening?.now();
-      const html = inlineBundle(savedItem.entry, savedItem.assetManifest, (h) => files.get(h) ?? null).html;
-      opening?.duration("bundle.inline", inlineStart, { itemId: item.id, gen, chars: html.length });
-      const csp = HOST_CSP("'none'").replace(/; frame-ancestors .*/, "");
-      if (active) { opening?.mark("srcdoc.prepared", { itemId: item.id, gen }); setSrcdoc({ version: savedItem.contentVersion, html: `<meta http-equiv="Content-Security-Policy" content="${csp}">${html}` }); }
+      const html = await appSrcdocCache.load(version, async () => {
+        const readStart = opening?.now();
+        const uniqueHashes = [...new Set(Object.values(savedItem.assetManifest).map((a) => a.hash))];
+        const entries = await Promise.all(uniqueHashes.map(async (h) => [h, await rt.client.readContent(h)] as const));
+        opening?.duration("bundle.read", readStart, { itemId: item.id, gen, files: entries.length, bytes: entries.reduce((n, [, b]) => n + b.byteLength, 0) });
+        const files = new Map(entries);
+        const inlineStart = opening?.now();
+        const inlined = inlineBundle(savedItem.entry, savedItem.assetManifest, (h) => files.get(h) ?? null).html;
+        opening?.duration("bundle.inline", inlineStart, { itemId: item.id, gen, chars: inlined.length });
+        const csp = HOST_CSP("'none'").replace(/; frame-ancestors .*/, "");
+        return `<meta http-equiv="Content-Security-Policy" content="${csp}">${inlined}`;
+      });
+      if (active) { opening?.mark("srcdoc.prepared", { itemId: item.id, gen }); setSrcdoc({ version, html }); }
     };
     void run().catch(() => { opening?.mark("bundle.failed", { itemId: item.id, gen }); if (active) setSrcdoc(null); });
     return () => { active = false; };
@@ -422,7 +437,7 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
   if (item.kind === "reference-image" && item.assetHash) surface = <img src={(item.sync !== "committed" && rt.localImage(item.assetHash)) || (bridge ? contentUrl ?? undefined : `/content/${item.assetHash}`)} alt="" draggable={false} />;
   else {
     const key = `${item.contentVersion}:${gen}`;
-    const source: HostSource | null = bridge ? (live && srcdoc?.version === item.contentVersion ? { key, srcDoc: srcdoc.html } : null)
+    const source: HostSource | null = bridge ? (live && resolvedSrcdoc !== null ? { key, srcDoc: resolvedSrcdoc } : null)
       : live && frameOrigin && frameCapability && item.contentVersion ? { key, src: `${frameOrigin}/host/${rt.client.screenId}/${item.id}/${item.contentVersion}?gen=${gen}&cap=${frameCapability}` } : null;
     current = load === "ready" ? source : null;
     // An edit loads the new version under the one on screen, and swaps when it is ready: the page never blinks to its poster.

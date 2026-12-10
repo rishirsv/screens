@@ -9,9 +9,9 @@ export const LIVE_POLICY = {
   fine: { cap: 16, minPosterWidthPx: 160, pixelBudget: Infinity },
   coarse: { cap: 6, minPosterWidthPx: 320, pixelBudget: 12e6 },
 } as const;
-export const MAX_STARTS_PER_PASS = 2, LIVE_RETRY_MS = 150;
-/** A completed batch may yield briefly before the next pair; slow batches retain the ordinary retry. */
-export const READY_RETRY_MS = 16;
+export const MAX_STARTS_PER_PASS = 4, LIVE_RETRY_MS = 150;
+/** A completed batch yields one macrotask before the next batch; slow batches retain the ordinary retry. */
+export const READY_RETRY_MS = 0;
 
 export interface LiveInputs {
   readonly items: readonly DisplayItem[]; readonly camera: Camera; readonly viewport: Size; readonly dpr: number;
@@ -22,8 +22,8 @@ export interface LiveInputs {
 
 /**
  * New candidates must intersect 1.5× the viewport, previously live ones 3×. Score = overlap × (wasLive ? 1.5 : 1).
- * Up to `cap`, at most 2 new starts per pass (retry after 150 ms). Interacting and focused frames are forced in,
- * so cap + 1 live frames is a documented exception, not a bug.
+ * Up to `cap`, at most `MAX_STARTS_PER_PASS` new starts per pass (retry after 150 ms, or `READY_RETRY_MS` once a batch
+ * finishes). Interacting and focused frames are forced in, so cap + 1 live frames is a documented exception, not a bug.
  */
 export function rankLiveFrames(i: LiveInputs): { live: Set<ItemId>; retryAfterMs: number | null } {
   const pol = LIVE_POLICY[i.pointer];

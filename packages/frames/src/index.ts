@@ -17,12 +17,17 @@ import { HOST_CSP, inlineBundle, type InlineResult } from "./inline.ts";
 
 /** The host page response the canvas loads. The frame server and the validator both serve exactly this. */
 export function hostResponse(child: string, canvasOrigin: string, gen: string): { readonly body: string; readonly headers: Readonly<Record<string, string>> } {
-  return { body: hostPage(child, canvasOrigin, gen),
+  return hostResponseFromAttr(escapeAttr(child), canvasOrigin, gen);
+}
+
+const escapeAttr = (child: string): string => child.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+
+function hostResponseFromAttr(attr: string, canvasOrigin: string, gen: string): { readonly body: string; readonly headers: Readonly<Record<string, string>> } {
+  return { body: hostPage(attr, canvasOrigin, gen),
     headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": HOST_CSP(canvasOrigin), "cache-control": "no-store" } };
 }
 
-function hostPage(child: string, canvasOrigin: string, gen: string): string {
-  const attr = child.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+function hostPage(attr: string, canvasOrigin: string, gen: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}iframe{display:block;border:0;width:100%;height:100%}</style></head><body>
 <iframe id="c" sandbox="allow-scripts" srcdoc="${attr}"></iframe>
 <script>(()=>{const c=document.getElementById("c"),gen=${JSON.stringify(gen)},to=${JSON.stringify(canvasOrigin)};
@@ -103,21 +108,21 @@ export function createFrameHandler(o: FrameServerOptions): http.RequestListener 
     const want = frameCapability(o.secret, screenId);
     const got = Buffer.from(cap), expected = Buffer.from(want);
     if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) { res.statusCode = 403; res.end(); return; }
-    let child = cache.get(contentVersion);
-    if (!child) {
+    let attr = cache.get(contentVersion);
+    if (!attr) {
       const src = o.resolve(screenId, itemId, contentVersion);
       if (!src) { res.statusCode = 404; res.end(); return; }
       let r: InlineResult;
       try { r = inlineBundle(src.entry, src.manifest, o.read); }
       catch (e) { o.onDiagnostics?.(contentVersion, [`could not build the page: ${(e as Error).message}`]); res.statusCode = 500; res.end(); return; }
       if (r.diagnostics.length) o.onDiagnostics?.(contentVersion, r.diagnostics);
-      child = r.html;
-      if (child.length <= CACHE_CHARS) {
-        cache.set(contentVersion, child); cached += child.length;
+      attr = escapeAttr(r.html);
+      if (attr.length <= CACHE_CHARS) {
+        cache.set(contentVersion, attr); cached += attr.length;
         while (cached > CACHE_CHARS) { const [k, v] = cache.entries().next().value!; cache.delete(k); cached -= v.length; }
       }
     }
-    const r = hostResponse(child, o.canvasOrigin(), url.searchParams.get("gen") ?? "");
+    const r = hostResponseFromAttr(attr, o.canvasOrigin(), url.searchParams.get("gen") ?? "");
     for (const [k, v] of Object.entries(r.headers)) res.setHeader(k, v);
     res.end(r.body);
   };
