@@ -256,6 +256,31 @@ export function connectService(transport: ServiceTransport): Service {
     return hash;
   };
 
+  const contentBytes = new Map<string, Uint8Array>();
+  const contentPending = new Map<string, Promise<Uint8Array>>();
+  let contentCachedBytes = 0;
+  const CONTENT_CACHE_BYTES = 32 * 1024 * 1024;
+  const readContent = (hash: string): Promise<Uint8Array> => {
+    const hit = contentBytes.get(hash);
+    if (hit) { contentBytes.delete(hash); contentBytes.set(hash, hit); return Promise.resolve(hit); }
+    const inflight = contentPending.get(hash);
+    if (inflight) return inflight;
+    const p = request<string>({ t: "readContent", hash }).then((b64) => {
+      const bytes = base64ToBytes(b64);
+      if (bytes.byteLength <= CONTENT_CACHE_BYTES) {
+        contentBytes.set(hash, bytes);
+        contentCachedBytes += bytes.byteLength;
+        while (contentCachedBytes > CONTENT_CACHE_BYTES) {
+          const [k, v] = contentBytes.entries().next().value!;
+          contentBytes.delete(k); contentCachedBytes -= v.byteLength;
+        }
+      }
+      return bytes;
+    }).finally(() => contentPending.delete(hash));
+    contentPending.set(hash, p);
+    return p;
+  };
+
   const service: Service = {
     get sessionId() { return transport.sessionId; },
     listScreens: (f = {}) => request({ t: "list", ...f }),
@@ -290,7 +315,7 @@ export function connectService(transport: ServiceTransport): Service {
       // The service owns replay: the same opId and header returns the receipt, a different header under that opId is refused.
       return resilient(() => request<ImportOutcome>({ t: "importScreen", opId, head }));
     },
-    readContent: async (hash) => base64ToBytes(await request<string>({ t: "readContent", hash })),
+    readContent,
     montage: (screenId, o = {}) => request<MontageAnswer>({ t: "montage", screenId, ...o }),
     poster: (screenId, itemId, pieces, contentVersion) => request<PosterAnswer>({ t: "poster", screenId, itemId, ...(pieces?.length ? { pieces } : {}), ...(contentVersion ? { contentVersion } : {}) }),
     readContext: (screenId, lane, app) => request({ t: "readContext", screenId, ...(lane ? { lane } : {}), ...(app !== undefined ? { app } : {}) }),
@@ -306,7 +331,7 @@ export function connectService(transport: ServiceTransport): Service {
     get connected() { return transport.connected; },
     inspect: (devSecret) => request({ t: "inspect", devSecret }),
     fault: (devSecret, fault) => request({ t: "fault", devSecret, fault }),
-    close: () => { closed = true; offEvent(); offConnection(); transport.close(); },
+    close: () => { closed = true; contentBytes.clear(); contentPending.clear(); contentCachedBytes = 0; offEvent(); offConnection(); transport.close(); },
   };
 
   async function openScreenClient(screenId: ScreenId): Promise<ScreenClient> {
@@ -533,7 +558,9 @@ async function sha256hex(bytes: Uint8Array): Promise<string> {
   return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const fromBase64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
 function base64ToBytes(b64: string): Uint8Array {
+  if (typeof fromBase64 === "function") return fromBase64.call(Uint8Array, b64);
   const bin = atob(b64); const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
