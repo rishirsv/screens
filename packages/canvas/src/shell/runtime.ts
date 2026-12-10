@@ -61,6 +61,7 @@ export class CanvasRuntime {
   private contextTimer: ReturnType<typeof setTimeout> | null = null;
   private hostWindows = new WeakMap<Window, { itemId: ItemId; gen: number }>();
   private hostElements = new Map<ItemId, HTMLIFrameElement>();
+  private pausedFrames = new Set<ItemId>();
   /** The object whose page held keyboard focus when an edit reloaded it: its new page takes focus back, so arrow keys go on working. */
   private refocus: ItemId | null = null;
   private lastRevision = -1;
@@ -103,6 +104,7 @@ export class CanvasRuntime {
     this.unsubClient = client.subscribe(() => this.onClient());
     this.unsubView = client.onViewCommand((cmd) => this.dispatch({ type: "view-command", cmd: cmd as ViewCommand, now: Date.now() }));
     addEventListener("message", this.onMessage);
+    document.addEventListener("visibilitychange", this.onVisibility);
     this.onClient();
   }
 
@@ -197,20 +199,35 @@ export class CanvasRuntime {
     if (this.liveTimer) clearTimeout(this.liveTimer);
     this.liveTimer = null; this.liveRetryAt = null;
     for (const d of this.dropped.values()) URL.revokeObjectURL(d.url);
-    this.dropped.clear(); this.unsubClient(); this.unsubView(); removeEventListener("message", this.onMessage);
+    this.dropped.clear(); this.pausedFrames.clear(); this.unsubClient(); this.unsubView(); removeEventListener("message", this.onMessage); document.removeEventListener("visibilitychange", this.onVisibility);
   }
   subscribe(cb: () => void) { this.subs.add(cb); return () => this.subs.delete(cb); }
   onPiece(cb: (e: PieceEvent) => void) { this.pieceSubs.add(cb); return () => { this.pieceSubs.delete(cb); }; }
 
   /** Outlines the selected pieces inside a live object (none clears it). For one piece the page answers with its box. */
-  highlight(itemId: ItemId, pids: readonly string[]) { this.toPage(itemId, "highlight", null, pids); }
+  highlight(itemId: ItemId, pids: readonly string[]) { this.toPage(itemId, { kind: "highlight", pid: null, pids, zoom: this.view.camera.z }); }
   /** Starts an on-page text edit of a piece, or ends the one in progress and keeps its text. */
-  editText(itemId: ItemId, pid: string) { this.toPage(itemId, "edit", pid); }
-  commitText(itemId: ItemId) { this.toPage(itemId, "commit", null); }
-  private toPage(itemId: ItemId, kind: "highlight" | "edit" | "commit" | "focus", pid: string | null, pids: readonly string[] = []) {
+  editText(itemId: ItemId, pid: string) { this.toPage(itemId, { kind: "edit", pid, pids: [], zoom: this.view.camera.z }); }
+  commitText(itemId: ItemId) { this.toPage(itemId, { kind: "commit", pid: null, pids: [], zoom: this.view.camera.z }); }
+  private onVisibility = () => { this.syncPausedFrames(); };
+
+  /** Pauses rAF loops inside shielded live iframes while the camera is moving or the document is hidden. */
+  private syncPausedFrames() {
+    const active = this.view.moving || document.hidden;
+    const focused = this.view.focus.mode === "focused" ? this.view.focus.itemId : null;
+    for (const id of this.frames.live) {
+      if (this.frames.load.get(id) !== "ready") continue;
+      const want = active && id !== focused && id !== this.view.interacting;
+      if (want === this.pausedFrames.has(id)) continue;
+      if (want) this.pausedFrames.add(id); else this.pausedFrames.delete(id);
+      this.toPage(id, { kind: "pause", paused: want });
+    }
+  }
+
+  private toPage(itemId: ItemId, msg: Record<string, unknown>) {
     const el = this.hostElements.get(itemId), fa = this.client.get().frameAccess, gen = this.frames.gen.get(itemId);
     if (!el?.contentWindow || !fa || gen === undefined || this.frames.load.get(itemId) !== "ready") return;
-    el.contentWindow.postMessage({ kind, gen: String(gen), pid, pids, zoom: this.view.camera.z }, this.client.transportKind === "app" ? "*" : fa.origin);
+    el.contentWindow.postMessage({ ...msg, gen: String(gen) }, this.client.transportKind === "app" ? "*" : fa.origin);
   }
   /** The arrangement the engine and the shell read: on a Presentation or Document, the grid when it is shown. */
   doc(): BaseDoc { return shownDocOf(baseDocOf(this.client.get()), this.view.pages.view, this.view.viewport.width); }
@@ -234,6 +251,7 @@ export class CanvasRuntime {
       if (this.contextTimer) clearTimeout(this.contextTimer);
       this.contextTimer = setTimeout(() => { this.contextTimer = null; this.run({ type: "publish-context" }); }, 100);
     }
+    if (before.moving !== this.view.moving || before.focus !== this.view.focus || before.interacting !== this.view.interacting) this.syncPausedFrames();
     if (before.camera !== this.view.camera || before.focus !== this.view.focus || before.interacting !== this.view.interacting || before.pages !== this.view.pages) this.scheduleLive(before.camera !== this.view.camera ? CAMERA_SETTLE_MS : 0);
   }
 
@@ -371,7 +389,7 @@ export class CanvasRuntime {
     if (!same) {
       const load = new Map(this.frames.load), gen = new Map(this.frames.gen);
       for (const id of r.live) if (!this.frames.live.has(id)) { load.set(id, "loading"); gen.set(id, (gen.get(id) ?? 0) + 1); }
-      for (const id of this.frames.live) if (!r.live.has(id)) { load.delete(id); this.hostElements.delete(id); }
+      for (const id of this.frames.live) if (!r.live.has(id)) { load.delete(id); this.hostElements.delete(id); this.pausedFrames.delete(id); }
       this.frames = { live: r.live, load, gen };
       this.uiVersion++; this.emit();
     }
@@ -384,6 +402,7 @@ export class CanvasRuntime {
     if (this.hostElements.get(itemId) === document.activeElement) this.refocus = itemId;
     const gen = new Map(this.frames.gen); gen.set(itemId, (gen.get(itemId) ?? 0) + 1);
     const load = new Map(this.frames.load); load.set(itemId, "loading");
+    this.pausedFrames.delete(itemId);
     this.frames = { ...this.frames, gen, load }; this.uiVersion++; this.emit();
   }
 
@@ -418,7 +437,8 @@ export class CanvasRuntime {
       opening?.mark(`frame.${d.kind}`, { itemId: host.itemId, gen: host.gen });
       const load = new Map(this.frames.load); load.set(host.itemId, d.kind === "ready" ? "ready" : "failed");
       this.frames = { ...this.frames, load }; this.uiVersion++; this.emit();
-      if (this.refocus === host.itemId) { this.refocus = null; if (d.kind === "ready") { this.hostElements.get(host.itemId)?.focus({ preventScroll: true }); this.toPage(host.itemId, "focus", null); } }
+      if (d.kind === "ready") this.syncPausedFrames();
+      if (this.refocus === host.itemId) { this.refocus = null; if (d.kind === "ready") { this.hostElements.get(host.itemId)?.focus({ preventScroll: true }); this.toPage(host.itemId, { kind: "focus" }); } }
       // Advance only a pending admission retry. Camera settlement and view commands keep their own timers.
       // Waiting for the current batch avoids piling asset preparation onto frames that are still loading.
       if (becameReady && this.liveTimer && this.liveRetryAt !== null && this.liveRetryAt - performance.now() > READY_RETRY_MS
