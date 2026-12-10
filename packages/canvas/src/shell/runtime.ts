@@ -2,9 +2,9 @@
 // CanvasInput, runs effects, and owns timers, frame mounts and the bridge.
 
 import type { ScreenClient, ScreenState } from "@screens/client";
-import { contentHashes, TITLE_MAX, type ItemId, type Operation, type Point } from "@screens/core";
+import { contentHashes, TITLE_MAX, type ItemId, type Operation, type Point, type Rect } from "@screens/core";
 import {
-  HANDLES, baseDocOf, initialViewState, presentIndex, rankLiveFrames, shownDocOf, scrollRect, storedScrollViewport, step, viewportWorldRect, CAMERA_SETTLE_MS, READY_RETRY_MS,
+  HANDLES, baseDocOf, initialViewState, intersects, presentIndex, rankLiveFrames, shownDocOf, scrollRect, storedScrollViewport, step, viewportWorldRect, CAMERA_SETTLE_MS, READY_RETRY_MS,
   type BaseDoc, type CanvasInput, type DroppedImage, type Env, type ViewState, type ViewCommand, type HitTarget, type Handle,
 } from "../engine/index.ts";
 import { anchorOf } from "./presence.ts";
@@ -215,6 +215,25 @@ export class CanvasRuntime {
   /** The arrangement the engine and the shell read: on a Presentation or Document, the grid when it is shown. */
   doc(): BaseDoc { return shownDocOf(baseDocOf(this.client.get()), this.view.pages.view, this.view.viewport.width); }
 
+  /** Buffered world rect of mounted non-live frames; updated only when the viewport leaves its safe margin or zooms far. */
+  private mountRect: Rect | null = null;
+
+  private syncMountRect(): boolean {
+    const v = viewportWorldRect(this.view.camera, this.view.viewport);
+    const m = this.mountRect;
+    if (m) {
+      const mx = v.w * 0.25, my = v.h * 0.25;
+      const inside = v.x - mx >= m.x && v.y - my >= m.y && v.x + v.w + mx <= m.x + m.w && v.y + v.h + my <= m.y + m.h;
+      // Also shrink if a zoom-in made the cached buffer cover far more world area than needed.
+      const tight = m.w <= v.w * 5 && m.h <= v.h * 5;
+      if (inside && tight) return false;
+    }
+    this.mountRect = { x: v.x - v.w, y: v.y - v.h, w: v.w * 3, h: v.h * 3 };
+    return true;
+  }
+
+  isMounted(r: Rect): boolean { return !this.mountRect || intersects(r, this.mountRect); }
+
   dispatch(input: CanvasInput) {
     const before = this.view;
     let env: Env = this.env;
@@ -227,7 +246,8 @@ export class CanvasRuntime {
     for (const e of r.effects) this.run(e);
     if (this.view.moving && before.camera.z !== this.view.camera.z) this.world?.setAttribute("data-moving", "zoom");
     this.paintCamera();
-    const cameraOnly = Object.keys(this.view).every((k) => ["camera", "moving", "wheel", "animation"].includes(k) || (this.view as unknown as Record<string, unknown>)[k] === (before as unknown as Record<string, unknown>)[k]);
+    const mountChanged = (before.camera !== this.view.camera || before.viewport !== this.view.viewport || !this.mountRect) && this.syncMountRect();
+    const cameraOnly = !mountChanged && Object.keys(this.view).every((k) => ["camera", "moving", "wheel", "animation"].includes(k) || (this.view as unknown as Record<string, unknown>)[k] === (before as unknown as Record<string, unknown>)[k]);
     if (!cameraOnly) {
       this.uiVersion++; this.emit();
       // Keep the agent's view of this canvas current (selection, focus, busy), without flooding the socket.
@@ -280,23 +300,31 @@ export class CanvasRuntime {
     }
   }
 
+  private painted: { world: HTMLElement | null; z: number; room: number; tight: boolean; hidden: boolean; compact: boolean } | null = null;
+
   /** Camera writes bypass React. */
   paintCamera() {
     const { x, y, z } = this.view.camera;
-    if (this.world) {
+    const w = this.world;
+    if (w) {
+      w.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
       const layout = this.doc().layout;
       const scroll = layout !== "canvas" && this.view.pages.view === "scroll";
       const gap = scroll ? scrollRect(layout as "slides" | "a4", 1, this.view.viewport.width) : null;
       const room = gap ? (gap.y - gap.h) * z : 32;
-      this.world.style.setProperty("--page-label-gap", `${room}px`);
-      this.world.toggleAttribute("data-tight-page-labels", scroll && room < 24);
-      this.world.toggleAttribute("data-hidden-page-labels", scroll && room < 10);
-      this.world.toggleAttribute("data-compact-frame-titles", layout === "canvas" && z <= 0.45);
-      this.world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
-      this.world.style.setProperty("--zoom", String(z));
-      this.world.style.setProperty("--inv", String(1 / z));
+      const tight = scroll && room < 24, hidden = scroll && room < 10, compact = layout === "canvas" && z <= 0.45;
+      const prev = this.painted?.world === w ? this.painted : null;
+      if (!prev || room !== prev.room) w.style.setProperty("--page-label-gap", `${room}px`);
+      if (!prev || tight !== prev.tight) w.toggleAttribute("data-tight-page-labels", tight);
+      if (!prev || hidden !== prev.hidden) w.toggleAttribute("data-hidden-page-labels", hidden);
+      if (!prev || compact !== prev.compact) w.toggleAttribute("data-compact-frame-titles", compact);
+      if (!prev || z !== prev.z) { w.style.setProperty("--zoom", String(z)); w.style.setProperty("--inv", String(1 / z)); }
+      this.painted = { world: w, z, room, tight, hidden, compact };
     }
-    if (this.zoomLabel) this.zoomLabel.textContent = `${Math.round(z * 100)}%`;
+    if (this.zoomLabel) {
+      const text = `${Math.round(z * 100)}%`;
+      if (this.zoomLabel.textContent !== text) this.zoomLabel.textContent = text;
+    }
     for (const cb of this.paintSubs) cb();
   }
 

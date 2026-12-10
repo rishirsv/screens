@@ -161,8 +161,17 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
   );
   const guides = g?.kind === "item-drag" || g?.kind === "item-resize" ? g.guides : [];
   // Frames keep one DOM order (by id) and stack by z-index. Moving an iframe's node reloads it, so a reorder must not.
+  // On large canvases, far-offscreen non-live frames stay unmounted until the viewport approaches them.
   const rank = new Map(doc.items.map((it, i) => [it.id, i + 1]));
-  const byId = [...doc.items].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  let mounted = doc.items;
+  if (doc.items.length > 48 && !presenting) {
+    const pinned = new Set(v.selection.kind === "items" ? v.selection.ids : []);
+    if (focusId) pinned.add(focusId);
+    if (v.interacting) pinned.add(v.interacting);
+    if (v.editing?.kind === "item-title") pinned.add(v.editing.itemId);
+    mounted = doc.items.filter((it) => rt.isMounted(it.rect) || rt.frames.live.has(it.id) || pinned.has(it.id) || it.removing || preload.has(it.id));
+  }
+  const byId = [...mounted].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const fa = st.frameAccess;
   const failures = [...st.pending.values()].filter((e) => e.outcome.status === "failed");
   const pendingCount = [...st.pending.values()].filter((e) => e.outcome.status !== "failed").length;
