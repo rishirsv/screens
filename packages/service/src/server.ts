@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { isPagedLayout, planMontage, posterPixelsOf, applyInverse, applyLibraryInverse, applyLibraryOperation, applyOperation, checkScreen, contentHashes, emptyScreen, imageInfo, isScreenArchived, noteOpened, parseQuery, purgePlan, referencedHashes, searchMedia, snapshotContents, sourcesNeeded,
@@ -28,6 +29,33 @@ const asset = (name: "tokens.css" | "components.css" | "app.css"): string =>
   bundle ? path.join(here, "ui", name) : name === "app.css" ? path.join(repo, "packages/canvas/src/shell/app.css") : path.join(repo, "packages/ui", name);
 const UNDO_LIMIT = 50;
 const IDLE_EXIT_MS = 5 * 60_000;
+const CONTENT_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const CONTENT_CACHE_MAX_ENTRY = 8 * 1024 * 1024;
+
+interface CachedAsset { readonly raw: Buffer; readonly gzip: Buffer; readonly hash: string; readonly etag: string; readonly type: string }
+
+function prepareAsset(raw: Buffer | string, type: string): CachedAsset {
+  const buf = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
+  const hash = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
+  return { raw: buf, gzip: zlib.gzipSync(buf, { level: 6 }), hash, etag: `"${hash}"`, type };
+}
+
+function sendAsset(req: http.IncomingMessage, res: http.ServerResponse, a: CachedAsset, version?: string | null): void {
+  res.setHeader("content-type", a.type);
+  res.setHeader("cache-control", version === a.hash ? "public, max-age=31536000, immutable" : "no-cache");
+  res.setHeader("etag", a.etag);
+  res.setHeader("vary", "accept-encoding");
+  if (req.headers["if-none-match"] === a.etag) { res.statusCode = 304; res.end(); return; }
+  const ae = req.headers["accept-encoding"];
+  if (typeof ae === "string" && ae.includes("gzip")) {
+    res.setHeader("content-encoding", "gzip");
+    res.setHeader("content-length", a.gzip.length);
+    res.end(a.gzip);
+    return;
+  }
+  res.setHeader("content-length", a.raw.length);
+  res.end(a.raw);
+}
 /** The library's commit queue key. Screen ids cannot contain "@". */
 const LIBRARY = "@library";
 const THUMB_EDGE = 384;
@@ -70,6 +98,24 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   let dev: DevControls | null = null;
   const lib: Library = openLibrary(path.join(home, "library"), { step: (s) => dev?.step(s), writing: (k) => dev?.writing(k) });
   const recovered = lib.recover();
+  // Content blobs are SHA-256 addressed and never modified or removed while the service runs.
+  const contentCache = new Map<string, Buffer>();
+  let contentCacheBytes = 0;
+  const readContent = (hash: string): Buffer | null => {
+    const hit = contentCache.get(hash);
+    if (hit) { contentCache.delete(hash); contentCache.set(hash, hit); return hit; }
+    const b = lib.readContent(hash);
+    if (b && b.length <= CONTENT_CACHE_MAX_ENTRY) {
+      while (contentCacheBytes + b.length > CONTENT_CACHE_MAX_BYTES && contentCache.size) {
+        const first = contentCache.entries().next().value!;
+        contentCache.delete(first[0]);
+        contentCacheBytes -= first[1].length;
+      }
+      contentCache.set(hash, b);
+      contentCacheBytes += b.length;
+    }
+    return b;
+  };
   const instanceId = crypto.randomUUID();
   const token = installToken(home);
   const secret = crypto.randomBytes(32);
@@ -90,7 +136,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   const dropView = (screenId: string, sessionId: string) => { const m = contexts.get(screenId); if (m?.delete(sessionId) && !m.size) contexts.delete(screenId); };
   const conns = new Set<Conn>();
   const pendingCommands = new Map<string, (o: ViewCommandOutcome) => void>();
-  let canvasOrigin = "", frameOrigin = "", lastActivity = Date.now(), appJs = "", stopping = false;
+  let canvasOrigin = "", frameOrigin = "", lastActivity = Date.now(), stopping = false;
+  let appJsAsset: CachedAsset | null = null, appHtmlBuf: Buffer | null = null;
   const startedAt = Date.now();
   /** Commits to one Screen run one at a time, so an awaited commit never interleaves with another writer there.
    *  An operation ID is reserved while its commit runs, so the same ID on another Screen waits and then meets
@@ -163,7 +210,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const out = new Map<string, ImageInfo>();
     const walk = (o: LibraryOperation): void => {
       if (o.type === "batch") { for (const x of o.ops) walk(x); return; }
-      if (o.type === "addMedia" && !out.has(o.media.assetHash)) { const b = lib.readContent(o.media.assetHash); const info = b ? imageInfo(b) : null; if (info) out.set(o.media.assetHash, info); }
+      if (o.type === "addMedia" && !out.has(o.media.assetHash)) { const b = readContent(o.media.assetHash); const info = b ? imageInfo(b) : null; if (info) out.set(o.media.assetHash, info); }
     };
     walk(op); return out;
   };
@@ -195,7 +242,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     let p = thumbing.get(hash);
     if (!p) {
       p = (async () => {
-        const src = lib.readContent(hash); if (!src) return null;
+        const src = readContent(hash); if (!src) return null;
         const info = imageInfo(src); if (!info) return null;
         if (Math.max(info.width, info.height) <= THUMB_EDGE && info.mediaType === "image/jpeg") return src;
         const out = await validator.thumbnail(src, info.mediaType, info, THUMB_EDGE);
@@ -219,7 +266,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     for (const t of targets) if (await contentVersionOf(t.entry, t.manifest) !== t.contentVersion)
       return { ...NOTHING_CHECKED, refusal: { status: "failed", error: { code: "invalid", message: `contentVersion ${t.contentVersion} does not match the bundle for ${t.itemId}` } } };
     const posterPixels = posterPixelsOf(doc.layout);
-    const results = await Promise.all(targets.map((t) => validator.check({ ...t, read: (h) => lib.readContent(h), ...(posterPixels ? { posterPixels } : {}) })));
+    const results = await Promise.all(targets.map((t) => validator.check({ ...t, read: readContent, ...(posterPixels ? { posterPixels } : {}) })));
     const posters = new Map<string, string>();
     const checks = targets.map((t, i): SnapshotCheck => {
       const r = results[i]!;
@@ -238,7 +285,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   /** The text of every object file `op` (or an inverse) reads, for core. */
   const sourcesFor = (doc: ScreenDoc, op: Operation | GuardedInverse): Map<string, string> => {
     const out = new Map<string, string>();
-    for (const h of sourcesNeeded(doc, op)) { const b = lib.readContent(h); if (b) out.set(h, b.toString("utf8")); }
+    for (const h of sourcesNeeded(doc, op)) { const b = readContent(h); if (b) out.set(h, b.toString("utf8")); }
     return out;
   };
   const withSources = (doc: ScreenDoc, op: Operation | GuardedInverse, ctx: Context, seed: string): Context => ({ ...ctx, sources: sourcesFor(doc, op), digest, seed });
@@ -257,7 +304,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     if (!spec.ok) return NOTHING_CHECKED;
     const targets = spec.contents.filter((x) => !x.inert);
     if (!targets.length) return NOTHING_CHECKED;
-    const read = (h: string) => { const t = spec.produced.get(h); return t !== undefined ? new Uint8Array(Buffer.from(t, "utf8")) : lib.readContent(h); };
+    const read = (h: string) => { const t = spec.produced.get(h); return t !== undefined ? new Uint8Array(Buffer.from(t, "utf8")) : readContent(h); };
     const posterPixels = posterPixelsOf(spec.doc.layout);
     const results = await Promise.all(targets.map((t) => validator.check({ entry: t.entry, manifest: t.manifest, width: t.width, height: t.height, read, ...(posterPixels ? { posterPixels } : {}) })));
     const posters = new Map<string, string>(), validated = new Map<string, string>();
@@ -293,7 +340,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     let p = posterCache.get(key);
     if (!p) {
       const v = it.contentVersion;
-      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, read: (h) => lib.readContent(h), ...(clip.length ? { clip } : {}), ...(posterPixels ? { posterPixels } : {}) }).then((r): PosterAnswer => {
+      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, read: readContent, ...(clip.length ? { clip } : {}), ...(posterPixels ? { posterPixels } : {}) }).then((r): PosterAnswer => {
         const poster = r.status === "loaded" ? r.poster : null;
         const hash = poster ? lib.putContent(poster.bytes, "poster") : null;
         const rect: Rect | null = poster?.rect ?? null;
@@ -341,7 +388,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     });
     const svg = paths.length ? `<svg width="${plan.width}" height="${plan.height}" viewBox="${world.x} ${world.y} ${world.w} ${world.h}" preserveAspectRatio="none"><defs>${[...clips.values()].join("")}</defs>${paths.join("")}</svg>` : "";
     const shown = labels ? plan.items : [];
-    const jpeg = await validator.montage({ width: plan.width, height: plan.height, images, svg, read: (h) => lib.readContent(h),
+    const jpeg = await validator.montage({ width: plan.width, height: plan.height, images, svg, read: readContent,
       labels: shown.map((m) => ({ x: m.visible.x, y: m.at.y, w: m.visible.w, text: m.title })) });
     if (!jpeg) warnings.push("Chrome is not available, so the montage could not be drawn");
     return { image: jpeg ? Buffer.from(jpeg).toString("base64") : null, width: plan.width, height: plan.height, scale: Math.round(scale * 10_000) / 10_000,
@@ -358,7 +405,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const key = `${contentVersion}:${it.width}x${it.height}`;
     let p = stills.get(key);
     if (!p) {
-      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, read: (h) => lib.readContent(h), still: 2 })
+      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, read: readContent, still: 2 })
         .then((r) => (r.status === "loaded" && r.poster ? r.poster.bytes : null));
       stills.set(key, p);
       void p.then((b) => { if (!b) stills.delete(key); }, () => stills.delete(key));
@@ -570,7 +617,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       case "upload": return { held: uploads.held(m.hash, m.size) };
       case "importScreen": return importScreen(m.opId, m.head, operationPayload(m)!);
       case "readContent": {
-        const b = lib.readContent(m.hash); if (!b) throw codeError("not-found", "no such content");
+        const b = readContent(m.hash); if (!b) throw codeError("not-found", "no such content");
         return b.toString("base64");
       }
       case "poster": return objectPoster(m.screenId, m.itemId, m.pieces, m.contentVersion, m.atCurrentSize);
@@ -628,7 +675,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const answer = (screenId: string, outcome: ImportOutcome) => { remember(opId, { screenId, payload, outcome }); return outcome; };
     const prior = receipts.get(opId);
     if (prior) return prior.payload === payload ? prior.outcome as ImportOutcome : { status: "failed", error: { code: "invalid", message: "operation ID reused with a different payload" } };
-    const bytes = lib.readContent(head);
+    const bytes = readContent(head);
     if (!bytes) return { status: "failed", error: { code: "missing-content", message: "upload the export header before importing" } };
     const parsed = parseArchiveHead(bytes);
     if ("error" in parsed) return answer("", { status: "failed", error: { code: parsed.error, message: parsed.message } });
@@ -726,13 +773,20 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const h = req.headers.host ?? "";
     return h === `127.0.0.1:${port()}` || h === `localhost:${port()}`;
   };
-  const static_ = (file: string, type: string) => (res: http.ServerResponse) => { res.setHeader("content-type", type); fs.createReadStream(file).pipe(res); };
-  const routes: Record<string, (res: http.ServerResponse) => void> = {
-    "/ui/tokens.css": static_(asset("tokens.css"), "text/css"),
-    "/ui/components.css": static_(asset("components.css"), "text/css"),
-    "/app.css": static_(asset("app.css"), "text/css"),
-  };
   const liveStyles = opts.dev && !bundle;
+  const cssRoute = (name: "tokens.css" | "components.css" | "app.css") => {
+    const file = asset(name);
+    return { file, cached: liveStyles ? null : prepareAsset(fs.readFileSync(file), "text/css") };
+  };
+  const cssRoutes = {
+    "/ui/tokens.css": cssRoute("tokens.css"),
+    "/ui/components.css": cssRoute("components.css"),
+    "/app.css": cssRoute("app.css"),
+  };
+  const cssHref = (p: keyof typeof cssRoutes) => {
+    const c = cssRoutes[p].cached;
+    return c ? `${p}?v=${c.hash}` : p;
+  };
   const styleVersion = () => (["tokens.css", "components.css", "app.css"] as const)
     .map((name) => fs.statSync(asset(name), { throwIfNoEntry: false })?.mtimeMs ?? 0).join("-");
   const liveStyleScript = liveStyles ? `<script type="module">
@@ -758,9 +812,9 @@ async function refreshStyles() {
 }
 setTimeout(refreshStyles, 500);
 </script>` : "";
-  const appHtml = () => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Screens</title><link rel="stylesheet" href="/ui/tokens.css"><link rel="stylesheet" href="/ui/components.css"><link rel="stylesheet" href="/app.css">
-<script>window.__SCREENS__=${JSON.stringify({ token, instanceId })};${openingConfigScript(openingConfig, appJs, { resourceUri: "/", serviceInstanceId: instanceId })}</script>${liveStyleScript}</head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>`;
+  const appHtml = (js: string, jsHash: string) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Screens</title><link rel="stylesheet" href="${cssHref("/ui/tokens.css")}"><link rel="stylesheet" href="${cssHref("/ui/components.css")}"><link rel="stylesheet" href="${cssHref("/app.css")}">
+<script>window.__SCREENS__=${JSON.stringify({ token, instanceId })};${openingConfigScript(openingConfig, js, { resourceUri: "/", serviceInstanceId: instanceId })}</script>${liveStyleScript}</head><body><div id="root"></div><script type="module" src="/app.js?v=${jsHash}"></script></body></html>`;
 
   const canvasServer = http.createServer((req, res) => {
     lastActivity = Date.now();
@@ -774,11 +828,15 @@ setTimeout(refreshStyles, 500);
       res.end(styleVersion());
       return;
     }
-    if (url.pathname === "/app.js") { res.setHeader("content-type", "text/javascript"); res.setHeader("cache-control", "no-store"); res.end(appJs); return; }
-    const route = routes[url.pathname]; if (route) { route(res); return; }
+    if (url.pathname === "/app.js") { sendAsset(req, res, appJsAsset!, url.searchParams.get("v")); return; }
+    const css = cssRoutes[url.pathname as keyof typeof cssRoutes];
+    if (css) {
+      if (css.cached) { sendAsset(req, res, css.cached, url.searchParams.get("v")); return; }
+      res.setHeader("content-type", "text/css"); res.setHeader("cache-control", "no-store"); fs.createReadStream(css.file).pipe(res); return;
+    }
     const content = url.pathname.match(/^\/content\/([0-9a-f]{64})$/);
     if (content) {
-      const b = lib.readContent(content[1]!); if (!b) { res.statusCode = 404; res.end(); return; }
+      const b = readContent(content[1]!); if (!b) { res.statusCode = 404; res.end(); return; }
       res.setHeader("cache-control", "public, max-age=31536000, immutable"); res.end(b); return;
     }
     const poster = url.pathname.match(/^\/poster\/([\w-]+)\/([\w-]+)\/([0-9a-f]{24})$/);
@@ -787,7 +845,7 @@ setTimeout(refreshStyles, 500);
       // The size is in the URL so a resized object gets a new address; the response is cached as immutable.
       if (!it || it.kind !== "html-snapshot" || it.contentVersion !== poster[3] || url.searchParams.get("s") !== `${it.width}x${it.height}`) { res.statusCode = 404; res.end(); return; }
       void objectPoster(poster[1]!, poster[2]!).then((a) => {
-        const b = a.hash && a.contentVersion === poster[3] ? lib.readContent(a.hash) : null;
+        const b = a.hash && a.contentVersion === poster[3] ? readContent(a.hash) : null;
         if (!b) { res.statusCode = 404; res.end(); return; }
         res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "public, max-age=31536000, immutable"); res.end(b);
       }, () => { res.statusCode = 500; res.end(); });
@@ -806,13 +864,13 @@ setTimeout(refreshStyles, 500);
       void thumbnail(thumb[1]!).then((t) => {
         if (t) { res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "public, max-age=31536000, immutable"); res.end(t); return; }
         // No Chrome or not an image: the original, briefly cached so a later thumbnail can replace it.
-        const b = lib.readContent(thumb[1]!); if (!b) { res.statusCode = 404; res.end(); return; }
+        const b = readContent(thumb[1]!); if (!b) { res.statusCode = 404; res.end(); return; }
         res.setHeader("cache-control", "max-age=60"); res.end(b);
       }, () => { res.statusCode = 500; res.end(); });
       return;
     }
     if (url.pathname === "/" || /^\/(s|f)\/[\w-]+$/.test(url.pathname) || url.pathname === "/media" || url.pathname === "/presentations" || url.pathname === "/documents" || url.pathname === "/archive" || url.pathname === "/bench") {
-      res.setHeader("content-type", "text/html; charset=utf-8"); res.setHeader("cache-control", "no-store"); res.end(appHtml()); return;
+      res.setHeader("content-type", "text/html; charset=utf-8"); res.setHeader("cache-control", "no-store"); res.end(appHtmlBuf!); return;
     }
     res.statusCode = 404; res.end();
   });
@@ -845,12 +903,14 @@ setTimeout(refreshStyles, 500);
       const it = getDoc(screenId)?.items[itemId];
       return it?.kind === "html-snapshot" && it.contentVersion === contentVersion ? { entry: it.entry, manifest: it.assetManifest } : null;
     },
-    read: (h) => lib.readContent(h),
+    read: readContent,
     onDiagnostics: (v, d) => console.log(`frames ${v}: ${d.join("; ")}`),
   });
 
   // The published package ships the canvas prebuilt, without the test hook; a checkout builds it now.
-  appJs = bundle ? fs.readFileSync(path.join(here, "ui", "app.js"), "utf8") : await buildCanvas({ testHook: !!dev });
+  const appJs = bundle ? fs.readFileSync(path.join(here, "ui", "app.js"), "utf8") : await buildCanvas({ testHook: !!dev });
+  appJsAsset = prepareAsset(appJs, "text/javascript");
+  appHtmlBuf = Buffer.from(appHtml(appJs, appJsAsset.hash), "utf8");
   // An explicit port is exact (screens-cli restarts on the same origins). Otherwise the ports this library last used come
   // first, so a canvas left open across a restart finds the service at the same origin; then the defaults, then any free port.
   const last = lastPorts(home);
