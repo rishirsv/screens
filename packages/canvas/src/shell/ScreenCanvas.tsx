@@ -186,7 +186,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
               handles={pol.handles && p.selected && v.tool === "move" && !p.focused && !it.removing && v.focus.mode === "none"} page={paged} preload={preload.has(it.id)} />;
           })}
         </div>
-        {!presenting && <StrokeLayer doc={doc.items} strokes={base.strokes} view={v} />}
+        {!presenting && <StrokeLayer byId={doc.byId} strokes={base.strokes} view={v} />}
         {!presenting && <PresenceLayer rt={rt} roster={st.roster} skew={st.rosterSkew} items={doc.items} hidden={rt.hiddenParticipants} drafts={st.drafts} following={v.following} />}
         {!presenting && <CommentLayer rt={rt} doc={doc} view={v} />}
         {bar && <div className="screens-slot-bar" style={{ left: bar.x, top: bar.y, height: bar.h }} />}
@@ -516,32 +516,41 @@ function outline(points: DisplayStroke["points"], size: number): string {
   return d;
 }
 
-function StrokeLayer({ doc, strokes, view }: { doc: readonly DisplayItem[]; strokes: readonly DisplayStroke[]; view: ViewState }) {
-  const byId = new Map(doc.map((i) => [i.id, i]));
+function StrokePath({ stroke, byId, selected, hidden }: { stroke: DisplayStroke; byId: ReadonlyMap<string, DisplayItem>; selected: boolean; hidden: string | null }) {
+  let tx = 0, ty = 0, clip: string | undefined;
+  if (stroke.anchor.kind === "item") {
+    const it = byId.get(stroke.anchor.itemId);
+    if (!it || (hidden && it.id !== hidden)) return null; // a stroke whose anchor is gone is hidden, never reparented
+    tx = it.x; ty = it.y; clip = `url(#clip-${it.id})`;
+  } else if (hidden) return null;
+  const b = selected ? strokeBounds(stroke.points, stroke.size) : null;
+  return (
+    <g transform={`translate(${tx} ${ty})`} opacity={stroke.removing ? 0.3 : 1}>
+      <g clipPath={clip}><path d={outline(stroke.points, stroke.size)} fill={stroke.color} data-hit={`stroke:${stroke.id}`} className="screens-stroke" /></g>
+      {b && <rect x={b.x} y={b.y} width={b.w} height={b.h} fill="none" stroke="var(--accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
+    </g>
+  );
+}
+
+const CommittedStrokes = memo(function CommittedStrokes({ byId, strokes, sel, hidden }: { byId: ReadonlyMap<string, DisplayItem>; strokes: readonly DisplayStroke[]; sel: string | null; hidden: string | null }) {
+  return <>{strokes.map((s) => <StrokePath key={s.id} stroke={s} byId={byId} selected={sel === s.id} hidden={hidden} />)}</>;
+});
+
+function StrokeLayer({ byId, strokes, view }: { byId: ReadonlyMap<string, DisplayItem>; strokes: readonly DisplayStroke[]; view: ViewState }) {
   const g = view.gesture;
-  const all: DisplayStroke[] = [...strokes];
-  if (g?.kind === "stroke" && g.drawing) all.push({ ...g.draft, createdAt: Infinity, sync: "pending", removing: false });
+  const draft: DisplayStroke | null = g?.kind === "stroke" && g.drawing ? { ...g.draft, createdAt: Infinity, sync: "pending", removing: false } : null;
+  if (strokes.length === 0 && !draft) return null;
   const sel = view.selection.kind === "stroke" ? view.selection.id : null;
   const hidden = view.focus.mode === "focused" ? view.focus.itemId : null;
+  const clips = new Map<string, DisplayItem>();
+  const clipOf = (s: DisplayStroke) => { if (s.anchor.kind === "item" && !clips.has(s.anchor.itemId)) { const it = byId.get(s.anchor.itemId); if (it) clips.set(it.id, it); } };
+  for (const s of strokes) clipOf(s);
+  if (draft) clipOf(draft);
   return (
     <svg className="screens-strokes" width="1" height="1">
-      <defs>{doc.map((i) => <clipPath key={i.id} id={`clip-${i.id}`}><rect x={0} y={0} width={i.width} height={i.height} /></clipPath>)}</defs>
-      {all.map((s) => {
-        let tx = 0, ty = 0, clip: string | undefined;
-        if (s.anchor.kind === "item") {
-          const it = byId.get(s.anchor.itemId);
-          if (!it) return null; // a stroke whose anchor is gone is hidden, never reparented
-          if (hidden && it.id !== hidden) return null;
-          tx = it.x; ty = it.y; clip = `url(#clip-${it.id})`;
-        } else if (hidden) return null;
-        const b = sel === s.id ? strokeBounds(s.points, s.size) : null;
-        return (
-          <g key={s.id} transform={`translate(${tx} ${ty})`} opacity={s.removing ? 0.3 : 1}>
-            <g clipPath={clip}><path d={outline(s.points, s.size)} fill={s.color} data-hit={`stroke:${s.id}`} className="screens-stroke" /></g>
-            {b && <rect x={b.x} y={b.y} width={b.w} height={b.h} fill="none" stroke="var(--accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
-          </g>
-        );
-      })}
+      {clips.size > 0 && <defs>{[...clips.values()].map((i) => <clipPath key={i.id} id={`clip-${i.id}`}><rect x={0} y={0} width={i.width} height={i.height} /></clipPath>)}</defs>}
+      <CommittedStrokes byId={byId} strokes={strokes} sel={sel} hidden={hidden} />
+      {draft && <StrokePath stroke={draft} byId={byId} selected={false} hidden={hidden} />}
     </svg>
   );
 }

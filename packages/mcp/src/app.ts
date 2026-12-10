@@ -12,7 +12,8 @@ import { bundle, canvasAssets, ensureService, openingConfigScript, readOpeningCo
 const allowed = new Set(["list", "create", "openLibrary", "libraryOp", "libraryHistory", "purge", "searchMedia", "open", "op", "history", "status", "upload", "importScreen", "poster"]);
 const posts = new Set(["transient", "context", "leave", "viewCommandAnswer"]);
 const meta = { ui: { visibility: ["app"] } };
-const result = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }], structuredContent: { value } });
+// App-only relay tools return structuredContent.value; bridge.ts never reads content text on success.
+const result = (value: unknown) => ({ content: [] as { type: "text"; text: string }[], structuredContent: { value } });
 type Session = { transport: ServiceTransport; up: boolean; sequence: number; events: { seq: number; message: ServerMessage }[]; wake: Set<() => void>; touched: number };
 
 export function registerAppTools(server: McpServer, host: "claude" | "codex" | null): void {
