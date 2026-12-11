@@ -95,6 +95,10 @@ export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash
  *  pieces move by drag or arrow keys and one resizes by its handles; a drag from a group or the background draws a marquee.
  *  A piece in the page's flow moves by a relative offset, so the layout around it holds. The page only reports what happened. */
 export const CHILD_BRIDGE = `(()=>{const p=(m)=>parent.postMessage(m,"*");
+const rawRaf=requestAnimationFrame.bind(window),rawCaf=cancelAnimationFrame.bind(window);
+let paused=false,rafQ=new Map(),rafN=1e8;
+window.requestAnimationFrame=(fn)=>{if(!paused||typeof fn!=="function")return rawRaf(fn);const id=++rafN;rafQ.set(id,fn);return id};
+window.cancelAnimationFrame=(id)=>{if(!rafQ.delete(id))rawCaf(id)};
 addEventListener("load",()=>p({kind:"ready"}));
 addEventListener("error",(e)=>{if(e.target===window)p({kind:"error",message:String(e.message||"error").slice(0,200)})});
 const PID=/^[a-z][a-z0-9-]{0,23}$/,at=(pid)=>pid?document.querySelector('[data-pid="'+pid+'"]'):null,piece=(t)=>t&&t.closest?t.closest("[data-pid]"):null,pidOf=(el)=>el.getAttribute("data-pid");
@@ -116,7 +120,7 @@ const send=()=>{const el=sel.length===1?at(sel[0]):null,r=el&&el.getBoundingClie
 p({kind:"rect",pid:el?sel[0]:null,x:r?r.left:0,y:r?r.top:0,w:r?Math.round(r.width):0,h:r?Math.round(r.height):0,size:cs?px(cs.fontSize,0):0,weight:cs?parseInt(cs.fontWeight)||400:0,italic:!!cs&&cs.fontStyle!=="normal",
 align:cs?cs.textAlign:"",color:cs?cs.color:"",fill:cs?cs.backgroundColor:"",font:cs?cs.fontFamily:"",fit:cs?cs.objectFit:"",free:!!el&&free(el),
 fonts:[...new Set([...document.fonts].map((f)=>String(f.family).replace(/["']/g,"")))].slice(0,12)})};
-const follow=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;box();if(sel.length)send()})};
+const follow=()=>{if(queued)return;queued=true;rawRaf(()=>{queued=false;box();if(sel.length)send()})};
 // Where a piece starts a move or resize from, and how its position is written: left and top, absolute or as an offset.
 const start=(el)=>{const cs=getComputedStyle(el),f=free(el);return{el,pid:pidOf(el),rel:!f,l:px(cs.left,f?el.offsetLeft:0),t:px(cs.top,f?el.offsetTop:0),w:px(cs.width,el.offsetWidth),h:px(cs.height,el.offsetHeight),moved:false,wide:false,tall:false}};
 // A piece inside another selected piece moves with it, not on top of it.
@@ -155,7 +159,9 @@ const inside=[...document.querySelectorAll("[data-pid]")].filter((el)=>{const r=
 p({kind:"select",pids:inside.filter((el)=>!inside.some((o)=>o!==el&&o.contains(el))).slice(0,50).map(pidOf)})};
 addEventListener("pointerup",drop,true);addEventListener("pointercancel",drop,true);
 addEventListener("dblclick",(e)=>{const t=piece(e.target);if(t&&!ed)p({kind:"dbl",pid:pidOf(t)})},true);
-addEventListener("message",(e)=>{const d=e.data;if(e.source!==parent||!d)return;const pid=typeof d.pid==="string"&&PID.test(d.pid)?d.pid:null;
+addEventListener("message",(e)=>{const d=e.data;if(e.source!==parent||!d)return;
+if(d.kind==="pause"){const next=d.paused===true;if(next===paused)return;paused=next;if(!paused&&rafQ.size){const q=[...rafQ.values()];rafQ.clear();for(const fn of q)rawRaf(fn)}return}
+const pid=typeof d.pid==="string"&&PID.test(d.pid)?d.pid:null;
 if(d.kind==="commit"){finish(true);return}
 if(d.kind==="edit"){const el=at(pid);if(!el||ed)return;ed=el;was=el.textContent||"";ring=el.style.outline;el.style.outline="none";
 try{el.contentEditable="plaintext-only"}catch(_){el.contentEditable="true"}el.focus();

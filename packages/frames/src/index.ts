@@ -32,9 +32,9 @@ function hostPage(attr: string, canvasOrigin: string, gen: string): string {
 <iframe id="c" sandbox="allow-scripts" srcdoc="${attr}"></iframe>
 <script>(()=>{const c=document.getElementById("c"),gen=${JSON.stringify(gen)},to=${JSON.stringify(canvasOrigin)};
 const num=(v)=>typeof v==="number"&&isFinite(v)?v:0;const pid=(v)=>typeof v==="string"&&/^[a-z][a-z0-9-]{0,23}$/.test(v)?v:null;const str=(v,n)=>typeof v==="string"?v.slice(0,n):"";const opt=(v)=>typeof v==="number"&&isFinite(v)?v:null;
-addEventListener("message",(e)=>{if(e.source!==parent||e.origin!==to||!e.data||e.data.gen!==gen||!["highlight","edit","commit","focus"].includes(e.data.kind))return;
+addEventListener("message",(e)=>{if(e.source!==parent||e.origin!==to||!e.data||e.data.gen!==gen||!["highlight","edit","commit","focus","pause"].includes(e.data.kind))return;
 // Keyboard focus handed to this page belongs to the object inside it.
-if(e.data.kind==="focus"){c.focus();return}c.contentWindow.postMessage({kind:e.data.kind,pid:pid(e.data.pid),pids:Array.isArray(e.data.pids)?e.data.pids.slice(0,50).map(pid).filter(Boolean):[],zoom:num(e.data.zoom)},"*");});
+if(e.data.kind==="focus"){c.focus();return}if(e.data.kind==="pause"){c.contentWindow.postMessage({kind:"pause",paused:e.data.paused===true},"*");return}c.contentWindow.postMessage({kind:e.data.kind,pid:pid(e.data.pid),pids:Array.isArray(e.data.pids)?e.data.pids.slice(0,50).map(pid).filter(Boolean):[],zoom:num(e.data.zoom)},"*");});
 addEventListener("message",(e)=>{if(e.source!==c.contentWindow||e.origin!=="null"||!e.data||typeof e.data!=="object"||Array.isArray(e.data))return;const d=e.data;
 // Children have no routing authority. The host supplies identity and generation.
 if("itemId" in d||"gen" in d)return;
