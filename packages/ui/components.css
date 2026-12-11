@@ -451,6 +451,7 @@ button {
   padding-bottom: var(--space-6px);
   transform: scale(var(--inv, 1));
   transform-origin: 0 100%;
+  contain: layout style;
   color: var(--text-tertiary);
   font-size: var(--text-sm);
   line-height: var(--leading-tight);
@@ -472,6 +473,7 @@ button {
   position: absolute;
   inset: 0;
   overflow: hidden;
+  contain: strict;
   background: var(--frame-bg);
   box-shadow: 0 0 0 calc(1px * var(--inv, 1)) var(--line);
 }
