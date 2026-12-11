@@ -60,8 +60,8 @@ export function resizeRect(start: Rect, h: Handle, delta: Point, keepAspect: boo
   let ex = ax > 0 ? start.x + start.w + delta.x : ax < 0 ? start.x + delta.x : null;
   let ey = ay > 0 ? start.y + start.h + delta.y : ay < 0 ? start.y + delta.y : null;
   if (targets.length) {
-    if (ex !== null) ex += nearest(ex, targets, (t) => [t.x, t.x + t.w / 2, t.x + t.w], threshold);
-    if (ey !== null) ey += nearest(ey, targets, (t) => [t.y, t.y + t.h / 2, t.y + t.h], threshold);
+    if (ex !== null) ex += nearestAxis(ex, targets, true, threshold);
+    if (ey !== null) ey += nearestAxis(ey, targets, false, threshold);
   }
   let w = ex === null ? start.w : clampW(ax > 0 ? ex - start.x : start.x + start.w - ex);
   let hh = ey === null ? start.h : clampH(ay > 0 ? ey - start.y : start.y + start.h - ey);
@@ -79,19 +79,29 @@ export function resizeRect(start: Rect, h: Handle, delta: Point, keepAspect: boo
   return { rect, guides: targets.length ? edgeGuides(rect, ax, ay, targets) : [] };
 }
 
-function nearest(v: number, targets: readonly Rect[], of: (t: Rect) => number[], threshold: number): number {
+function nearestAxis(v: number, targets: readonly Rect[], xAxis: boolean, threshold: number): number {
   let off = 0, dist = Infinity;
-  for (const t of targets) for (const p of of(t)) { const d = p - v; if (Math.abs(d) <= threshold && Math.abs(d) < dist) { dist = Math.abs(d); off = d; } }
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]!;
+    const a = xAxis ? t.x : t.y, s = xAxis ? t.w : t.h;
+    let d = a - v, ad = Math.abs(d);
+    if (ad <= threshold && ad < dist) { dist = ad; off = d; }
+    d = a + s / 2 - v; ad = Math.abs(d);
+    if (ad <= threshold && ad < dist) { dist = ad; off = d; }
+    d = a + s - v; ad = Math.abs(d);
+    if (ad <= threshold && ad < dist) { dist = ad; off = d; }
+  }
   return off;
 }
 
 function edgeGuides(r: Rect, ax: number, ay: number, targets: readonly Rect[]): Guide[] {
   const out: Guide[] = [];
   const ex = ax > 0 ? r.x + r.w : ax < 0 ? r.x : null, ey = ay > 0 ? r.y + r.h : ay < 0 ? r.y : null;
-  for (const t of targets) {
-    if (ex !== null && [t.x, t.x + t.w / 2, t.x + t.w].some((v) => Math.abs(v - ex) < GUIDE_EPSILON))
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]!;
+    if (ex !== null && (Math.abs(t.x - ex) < GUIDE_EPSILON || Math.abs(t.x + t.w / 2 - ex) < GUIDE_EPSILON || Math.abs(t.x + t.w - ex) < GUIDE_EPSILON))
       out.push({ axis: "x", pos: ex, start: Math.min(r.y, t.y), end: Math.max(r.y + r.h, t.y + t.h) });
-    if (ey !== null && [t.y, t.y + t.h / 2, t.y + t.h].some((v) => Math.abs(v - ey) < GUIDE_EPSILON))
+    if (ey !== null && (Math.abs(t.y - ey) < GUIDE_EPSILON || Math.abs(t.y + t.h / 2 - ey) < GUIDE_EPSILON || Math.abs(t.y + t.h - ey) < GUIDE_EPSILON))
       out.push({ axis: "y", pos: ey, start: Math.min(r.x, t.x), end: Math.max(r.x + r.w, t.x + t.w) });
   }
   return out;

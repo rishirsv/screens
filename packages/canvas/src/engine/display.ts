@@ -206,16 +206,40 @@ export function baseDocOf(s: BaseInput): BaseDoc {
   return lastBase;
 }
 
+function overlayMap(base: ReadonlyMap<ItemId, DisplayItem>, over: ReadonlyMap<ItemId, DisplayItem>): ReadonlyMap<ItemId, DisplayItem> {
+  return {
+    get size() { return base.size; },
+    has: (k) => base.has(k),
+    get: (k) => over.get(k) ?? base.get(k),
+    forEach(cb, thisArg) { base.forEach((v, k) => cb.call(thisArg, over.get(k) ?? v, k, this)); },
+    *entries(): MapIterator<[ItemId, DisplayItem]> { for (const [k, v] of base) yield [k, over.get(k) ?? v]; },
+    keys: () => base.keys(),
+    *values(): MapIterator<DisplayItem> { for (const [k, v] of base) yield over.get(k) ?? v; },
+    [Symbol.iterator]() { return this.entries(); },
+  };
+}
+
+let lastRenderBase: BaseDoc | null = null, lastRenderPreview: ReadonlyMap<ItemId, Placement> | null = null, lastRenderDoc: BaseDoc = EMPTY;
+
 /** base ⊕ the active drag preview. Only previewed items get new objects. Render-only: never passed to step(). */
 export function renderDocOf(base: BaseDoc, preview: ReadonlyMap<ItemId, Placement> | null): BaseDoc {
   if (!preview || preview.size === 0) return base;
-  const items = base.items.map((i) => {
+  if (base === lastRenderBase && preview === lastRenderPreview) return lastRenderDoc;
+  const over = new Map<ItemId, DisplayItem>();
+  const items = base.items.slice();
+  for (let idx = 0; idx < items.length; idx++) {
+    const i = items[idx]!;
     const p = preview.get(i.id);
-    if (!p) return i;
+    if (!p) continue;
     const width = p.w ?? i.width, height = p.h ?? i.height;
-    return { ...i, x: p.x, y: p.y, width, height, rect: { x: p.x, y: p.y, w: width, h: height } };
-  });
-  return { ...base, items, byId: new Map(items.map((i) => [i.id, i])) };
+    const next: DisplayItem = { ...i, x: p.x, y: p.y, width, height, rect: { x: p.x, y: p.y, w: width, h: height } };
+    items[idx] = next;
+    over.set(i.id, next);
+  }
+  lastRenderBase = base;
+  lastRenderPreview = preview;
+  lastRenderDoc = over.size ? { ...base, items, byId: overlayMap(base.byId, over) } : base;
+  return lastRenderDoc;
 }
 
 /** True until the service commits the thread or comment: a pending or failed create. */
