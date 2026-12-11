@@ -82,11 +82,9 @@ async function storeBundle(s: Service, files: readonly FileIn[], entry: string):
   if (!normalizedEntry || normalized.some((f) => !f.path)) throw Object.assign(new Error("Bundle paths must stay inside the bundle"), { code: "invalid" });
   if (new Set(normalized.map((f) => f.path)).size !== files.length) throw Object.assign(new Error("Bundle paths must be unique after normalization"), { code: "invalid" });
   if (!normalized.some((f) => f.path === normalizedEntry)) throw Object.assign(new Error("The entry is not among the bundle files"), { code: "invalid" });
-  const manifest: Record<string, { hash: string; mediaType: string }> = {};
-  for (const f of normalized) {
-    if (f.content === undefined && !f.hash) throw Object.assign(new Error("Each bundle file needs content or hash"), { code: "invalid" });
-    manifest[f.path!] = { hash: f.content === undefined ? f.hash! : await s.upload(bytesOf(f)), mediaType: mediaTypeOf(f.path!, f.mediaType) };
-  }
+  for (const f of normalized) if (f.content === undefined && !f.hash) throw Object.assign(new Error("Each bundle file needs content or hash"), { code: "invalid" });
+  const entries = await Promise.all(normalized.map(async (f) => [f.path!, { hash: f.content === undefined ? f.hash! : await s.upload(bytesOf(f)), mediaType: mediaTypeOf(f.path!, f.mediaType) }] as const));
+  const manifest: Record<string, { hash: string; mediaType: string }> = Object.fromEntries(entries);
   return { entry: normalizedEntry, manifest, contentVersion: await contentVersionOf(normalizedEntry, manifest) };
 }
 

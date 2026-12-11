@@ -8,7 +8,7 @@
 // Every request is answered by route interception, so neither real server sees validator traffic and uncommitted
 // content needs no capability. Anything else a page asks for is refused and reported.
 
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright-core";
 import type { AssetManifest, SnapshotWarning } from "@screens/core";
 import { hostResponse, inlineBundle } from "@screens/frames";
 
@@ -60,7 +60,7 @@ export interface Validator {
 }
 
 // Starting values, not measured budgets.
-const LOAD_TIMEOUT_MS = 5000, SETTLE_MS = 500, POSTER_TIMEOUT_MS = 2000, STILL_TIMEOUT_MS = 5000, CLOSE_TIMEOUT_MS = 2000, IDLE_CLOSE_MS = 60_000, MAX_PARALLEL = 2;
+const LOAD_TIMEOUT_MS = 5000, SETTLE_MS = 500, POSTER_TIMEOUT_MS = 2000, STILL_TIMEOUT_MS = 5000, CLOSE_TIMEOUT_MS = 2000, IDLE_CLOSE_MS = 5 * 60_000, MAX_PARALLEL = 4;
 const POSTER_MAX_PIXELS = 500_000, STILL_MAX_PIXELS = 24_000_000, STILL_SIDE_MAX = 16_384, JPEG_QUALITY = 80, VIEWPORT_MAX = 4096, WARNINGS_MAX = 10, MESSAGE_MAX = 200;
 const MONTAGE_QUALITY = 70;
 const CANVAS = "http://canvas.screens.localhost", FRAMES = "http://frames.screens.localhost", MONTAGE = "http://montage.screens.localhost";
@@ -69,7 +69,7 @@ const GEN = "1";
 /** The canvas side of the bridge (runtime.ts onMessage): only the host window, from the frame origin, for this generation. */
 const EMBEDDER = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}iframe{display:block;border:0;width:100%;height:100%}</style></head>
 <body><iframe id="h" src="${FRAMES}/host?gen=${GEN}"></iframe><script>addEventListener("message",(e)=>{const d=e.data;
-if(e.origin!=="${FRAMES}"||e.source!==h.contentWindow||!d||d.gen!=="${GEN}")return;if(d.kind==="ready")window.__screensReady=true;});</script></body></html>`;
+if(e.origin!=="${FRAMES}"||e.source!==h.contentWindow||!d||d.gen!=="${GEN}")return;if(d.kind==="ready")window.__screensNotifyReady?.();});</script></body></html>`;
 
 /** Chrome's console text for a request the CSP refused (Chrome 156: "Connecting to 'URL' violates the following
  *  Content Security Policy directive"; a self-navigation reads "Framing 'URL' violates …"). */
@@ -86,11 +86,12 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
     if (o.refuseLaunch?.()) return "injected launch failure";
     // A failed launch is not remembered: installing Chrome fixes the next check with no restart.
     launching ??= chromium.launch({ ...(sel === "chrome" ? { channel: "chrome" } : sel === "chromium" ? {} : { executablePath: sel }), headless: true, timeout: 10_000 })
-      .then((b) => { b.on("disconnected", () => { if (launching && b === current) launching = null; }); current = b; return b; });
+      .then((b) => { b.on("disconnected", () => { if (launching && b === current) { launching = null; pool.length = 0; } }); current = b; return b; });
     try { return await launching; } catch (e) { launching = null; return (e as Error).message.split("\n")[0]!; }
   };
   let current: Browser | null = null;
-  const retire = async () => { const b = current; current = null; launching = null; doomed = false; await b?.close().catch(() => {}); };
+  const pool: CheckSlot[] = [];
+  const retire = async () => { pool.length = 0; const b = current; current = null; launching = null; doomed = false; await b?.close().catch(() => {}); };
   /** A context that would not close: retire the browser once no other check is using it. */
   const doom = async () => { doomed = true; if (running <= 1) await retire(); };
 
@@ -123,7 +124,7 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
           warnings.add("unchecked", `Chrome is not available, so this snapshot was saved without a load check or poster (${b})`);
           return { status: "unchecked", warnings: warnings.list() };
         }
-        return await checkOnce(b, page, child, warnings, doom);
+        return await checkOnce(b, pool, () => doomed, page, child, warnings, doom);
       } finally { release(); }
     },
     async thumbnail(bytes, mediaType, size, edge) {
@@ -173,37 +174,74 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
   };
 }
 
-async function checkOnce(b: Browser, page: PageToCheck, child: string, warnings: Warnings, doom: () => Promise<void>): Promise<Check> {
+interface ActiveCheck {
+  readonly child: string;
+  readonly warnings: Warnings;
+  crashed: boolean;
+  onReady: (() => void) | null;
+}
+
+interface CheckSlot {
+  readonly ctx: BrowserContext;
+  readonly page: Page;
+  readonly cdp: CDPSession;
+  active: ActiveCheck | null;
+  w: number;
+  h: number;
+}
+
+async function openSlot(b: Browser): Promise<CheckSlot> {
+  const ctx = await b.newContext({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, serviceWorkers: "block", acceptDownloads: false, reducedMotion: "reduce" });
+  const page = await ctx.newPage();
+  const cdp = await ctx.newCDPSession(page);
+  const slot: CheckSlot = { ctx, page, cdp, active: null, w: 1024, h: 768 };
+  await ctx.route("**/*", (r) => {
+    const a = slot.active;
+    if (!a) return r.fulfill({ status: 204 });
+    const u = r.request().url();
+    if (u === `${CANVAS}/`) return r.fulfill({ contentType: "text/html; charset=utf-8", body: EMBEDDER });
+    if (u.startsWith(`${FRAMES}/host`)) { const res = hostResponse(a.child, CANVAS, GEN); return r.fulfill({ headers: { ...res.headers }, body: res.body }); }
+    a.warnings.add("network", `blocked request to ${u}`);
+    // 204 cancels a navigation without replacing the page, so a self-navigation leaves the poster intact.
+    return r.fulfill({ status: 204 });
+  });
+  const wake = () => { const fn = slot.active?.onReady; if (slot.active) slot.active.onReady = null; fn?.(); };
+  page.on("crash", () => { if (slot.active) slot.active.crashed = true; wake(); });
+  page.on("pageerror", (e) => { slot.active?.warnings.add("script-error", e.message); });
+  page.on("console", (m) => { if (m.type() !== "error") return; const hit = CSP_REFUSAL.exec(m.text()); if (hit) slot.active?.warnings.add("network", `blocked request to ${hit[1]}`); });
+  await page.exposeFunction("__screensNotifyReady", wake);
+  return slot;
+}
+
+async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean, page: PageToCheck, child: string, warnings: Warnings, doom: () => Promise<void>): Promise<Check> {
   // A still keeps the whole frame up to the largest side Chrome can capture; a poster stops at VIEWPORT_MAX.
   const side = page.still ? STILL_SIDE_MAX : VIEWPORT_MAX;
   const w = clamp(page.width, side), h = clamp(page.height, side);
   if (w !== page.width || h !== page.height) warnings.add("viewport-limited", `rendered at ${w}x${h} of ${page.width}x${page.height}; the poster shows the top left`);
   const dsf = page.still ? Math.min(page.still, Math.sqrt(STILL_MAX_PIXELS / (w * h)), STILL_SIDE_MAX / Math.max(w, h))
     : Math.min(1, Math.sqrt((page.posterPixels ?? POSTER_MAX_PIXELS) / (w * h)));
-  let ctx: BrowserContext | null = null;
+  let slot: CheckSlot | null = null;
+  let reusable = false;
   try {
-    ctx = await b.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: dsf, serviceWorkers: "block", acceptDownloads: false, reducedMotion: "reduce" });
-    await ctx.route("**/*", (r) => {
-      const u = r.request().url();
-      if (u === `${CANVAS}/`) return r.fulfill({ contentType: "text/html; charset=utf-8", body: EMBEDDER });
-      if (u.startsWith(`${FRAMES}/host`)) { const res = hostResponse(child, CANVAS, GEN); return r.fulfill({ headers: { ...res.headers }, body: res.body }); }
-      warnings.add("network", `blocked request to ${u}`);
-      // 204 cancels a navigation without replacing the page, so a self-navigation leaves the poster intact.
-      return r.fulfill({ status: 204 });
-    });
-    const p: Page = await ctx.newPage();
-    let crashed = false;
-    p.on("crash", () => { crashed = true; });
-    p.on("pageerror", (e) => warnings.add("script-error", e.message));
-    p.on("console", (m) => { if (m.type() !== "error") return; const hit = CSP_REFUSAL.exec(m.text()); if (hit) warnings.add("network", `blocked request to ${hit[1]}`); });
+    slot = pool.pop() ?? await openSlot(b);
+    const p = slot.page;
+    let resolveReady: (() => void) | null = null;
+    const ready = new Promise<void>((resolve) => { resolveReady = resolve; });
+    const active: ActiveCheck = { child, warnings, crashed: false, onReady: resolveReady };
+    slot.active = active;
+    if (slot.w !== w || slot.h !== h) {
+      await p.setViewportSize({ width: w, height: h });
+      slot.w = w; slot.h = h;
+    }
 
     const deadline = Date.now() + LOAD_TIMEOUT_MS;
-    const notLoaded = (): Check => ({ status: "not-loaded", reason: crashed ? "the page crashed while loading" : `the page did not finish loading within ${LOAD_TIMEOUT_MS / 1000} s`, warnings: warnings.list() });
+    const notLoaded = (): Check => ({ status: "not-loaded", reason: active.crashed ? "the page crashed while loading" : `the page did not finish loading within ${LOAD_TIMEOUT_MS / 1000} s`, warnings: warnings.list() });
     try {
       await p.goto(`${CANVAS}/`, { waitUntil: "commit", timeout: LOAD_TIMEOUT_MS });
-      await p.waitForFunction(() => (window as { __screensReady?: boolean }).__screensReady === true, undefined, { polling: 50, timeout: Math.max(1, deadline - Date.now()) });
+      const ok = await within(Math.max(1, deadline - Date.now()), ready.then(() => true));
+      if (!ok) return notLoaded();
     } catch { return notLoaded(); }
-    if (crashed) return notLoaded();
+    if (active.crashed) return notLoaded();
 
     // Settle: fonts the page asked for, then two frames. Bounded, and a failure here is not a load failure.
     const snap = p.frames().find((f) => f.parentFrame()?.parentFrame() === p.mainFrame());
@@ -225,17 +263,29 @@ async function checkOnce(b: Browser, page: PageToCheck, child: string, warnings:
       }, want).catch(() => null) : null;
       const clip = rect ? (() => { const pad = 8, x = Math.max(0, Math.floor(rect.x - pad)), y = Math.max(0, Math.floor(rect.y - pad));
         return { x, y, width: Math.max(1, Math.min(w, Math.ceil(rect.x + rect.w + pad)) - x), height: Math.max(1, Math.min(h, Math.ceil(rect.y + rect.h + pad)) - y) }; })() : null;
-      const bytes = await p.screenshot({ ...(page.still ? { type: "png" as const } : { type: "jpeg" as const, quality: JPEG_QUALITY }), animations: "disabled", caret: "hide",
-        timeout: page.still ? STILL_TIMEOUT_MS : POSTER_TIMEOUT_MS, ...(clip ? { clip } : {}) });
+      const shot = await within(page.still ? STILL_TIMEOUT_MS : POSTER_TIMEOUT_MS, slot.cdp.send("Page.captureScreenshot", {
+        format: page.still ? "png" : "jpeg",
+        ...(page.still ? {} : { quality: JPEG_QUALITY }),
+        clip: { x: clip?.x ?? 0, y: clip?.y ?? 0, width: clip?.width ?? w, height: clip?.height ?? h, scale: dsf },
+      }));
+      if (!shot) throw new Error("screenshot timed out");
+      const bytes = Buffer.from(shot.data, "base64");
+      reusable = !active.crashed;
       const size = clip ? { width: Math.round(clip.width * dsf), height: Math.round(clip.height * dsf) } : { width: Math.round(w * dsf), height: Math.round(h * dsf) };
       return { status: "loaded", poster: { bytes, mediaType: page.still ? "image/png" : "image/jpeg", ...size, ...(clip ? { rect: { x: clip.x, y: clip.y, w: clip.width, h: clip.height } } : {}) }, warnings: warnings.list() };
     } catch {
       warnings.add("poster", "the page loaded but its poster could not be captured");
+      reusable = !active.crashed;
       return { status: "loaded", poster: null, warnings: warnings.list() };
     }
   } finally {
-    // A renderer stuck in a loop can hold the context open: then the browser goes once other checks finish.
-    if (ctx && !(await within(CLOSE_TIMEOUT_MS, ctx.close().then(() => true).catch(() => true)))) await doom();
+    if (slot) {
+      slot.active = null;
+      const resetOk = reusable && !isDoomed() && !slot.page.isClosed() &&
+        await within(CLOSE_TIMEOUT_MS, slot.page.goto("about:blank", { waitUntil: "commit", timeout: CLOSE_TIMEOUT_MS }).then(() => true).catch(() => false));
+      if (resetOk) pool.push(slot);
+      else if (!(await within(CLOSE_TIMEOUT_MS, slot.ctx.close().then(() => true).catch(() => true)))) await doom();
+    }
   }
 }
 
