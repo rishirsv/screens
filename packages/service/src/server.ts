@@ -477,7 +477,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
           if (parent) {
             doc = { ...doc, parentScreenId: parent.id };
             if (m.itemIds !== undefined) {
-              const t = copyDesigns(parent, doc, m.itemIds, { now, author: authorOf(c) }, crypto.randomUUID());
+              const t = copyDesigns(parent, doc, m.itemIds, { now, author: authorOf(c), posters: new Map() }, crypto.randomUUID());
               if (!t.ok) throw codeError(t.error.code, t.error.message);
               doc = t.doc;
               copied = t.copied;

@@ -193,7 +193,7 @@ interface Draft { readonly layout: PagedLayout | null; title: string; items: Rec
 
 const draftOf = (doc: ScreenDoc): Draft => ({ layout: doc.layout ?? null, title: doc.title, items: { ...doc.items }, strokes: { ...doc.strokes }, threads: { ...doc.threads }, entries: [], revision: doc.revision + 1,
   produced: new Map(), deltas: [], contents: new Map(), texts: new Map() });
-const done = (doc: ScreenDoc, d: Draft, ctx: Context, entries: InverseEntry[]): Transition =>
+const done = (doc: ScreenDoc, d: Draft, ctx: Context, entries: InverseEntry[]): Extract<Transition, { ok: true }> =>
   ({ ok: true, doc: finish(doc, d, ctx), inverse: { entries }, produced: d.produced, deltas: d.deltas, contents: [...d.contents.values()] });
 
 export function applyOperation(doc: ScreenDoc, op: Operation, ctx: Context): Transition {
@@ -209,9 +209,9 @@ export function applyOperation(doc: ScreenDoc, op: Operation, ctx: Context): Tra
   return done(doc, draft, ctx, draft.entries);
 }
 
-/** Copy a selection between linked Screens as one add batch. The bytes, posters and piece IDs already belong
+/** Copy a selection between linked Screens in one edit. The bytes, posters and piece IDs already belong
  *  to committed content. Keep the selection's spacing and stacking, and remap only references inside it. */
-export function copyDesigns(source: ScreenDoc, target: ScreenDoc, itemIds: readonly ItemId[], ctx: Pick<Context, "now" | "author">, copyId: string): Transition {
+export function copyDesigns(source: ScreenDoc, target: ScreenDoc, itemIds: readonly ItemId[], ctx: Context, copyId: string): Transition {
   if (source.layout !== target.layout || (target.parentScreenId !== source.id && source.parentScreenId !== target.id))
     return { ok: false, error: { code: "invalid", message: "These Screens are not linked in the same layout" } };
   if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > ITEMS_MAX || new Set(itemIds).size !== itemIds.length)
@@ -226,23 +226,20 @@ export function copyDesigns(source: ScreenDoc, target: ScreenDoc, itemIds: reado
   const slot = nextSlot(target, []);
   const dx = slot.x - Math.min(...items.map(it => it.x)), dy = slot.y - Math.min(...items.map(it => it.y));
   const top = Math.max(0, ...Object.values(target.items).map(it => it.z));
-  const posters = new Map<string, string>();
-  const images: Operation[] = [], objects: Operation[] = [];
-  // Add images first so a snapshot can name a source even when the image sits above it.
-  items.forEach((it, index) => {
-    const id = ids.get(it.id)!;
-    const base = { id, title: it.title, width: it.width, height: it.height, z: top + index + 1,
-      ...(!target.layout ? { x: it.x + dx, y: it.y + dy } : {}) };
-    if (it.kind === "reference-image") {
-      images.push({ type: "addItem", item: { ...base, kind: it.kind, assetHash: it.assetHash, mediaType: it.mediaType } });
-    } else {
-      if (it.posterHash) posters.set(id, it.posterHash);
-      objects.push({ type: "addItem", item: { ...base, kind: it.kind, entry: it.entry, contentVersion: it.contentVersion, assetManifest: it.assetManifest,
-        sourceReferenceIds: it.sourceReferenceIds.flatMap(ref => ids.get(ref) ?? []) } });
-    }
-  });
-  const t = applyOperation(target, { type: "batch", ops: [...images, ...objects] }, { now: ctx.now, author: ctx.author, posters });
-  return t.ok ? { ...t, copied: Object.fromEntries(ids) } : t;
+  const draft = draftOf(target);
+  try {
+    items.forEach((it, index) => {
+      const copy = { ...it, id: ids.get(it.id)!, revision: draft.revision, z: top + index + 1, x: it.x + dx, y: it.y + dy };
+      addCommittedItem(draft, copy.kind === "reference-image" ? copy : {
+        ...copy, sourceReferenceIds: copy.sourceReferenceIds.flatMap(ref => ids.get(ref) ?? []),
+      });
+    });
+    relayout(draft);
+  } catch (e) {
+    if (e instanceof Fail) return { ok: false, error: { code: e.code, message: e.message } };
+    throw e;
+  }
+  return { ...done(target, draft, ctx, draft.entries), copied: Object.fromEntries(ids) };
 }
 
 /** Applies an inverse through the same guarded path. The returned inverse re-applies the original (redo). */
@@ -320,6 +317,14 @@ function checkRefs(d: Draft): void {
   }
 }
 
+function addCommittedItem(d: Draft, item: CanvasItem): void {
+  if (d.items[item.id]) fail("conflict", `item ${item.id} already exists`);
+  if (Object.keys(d.items).length >= ITEMS_MAX) fail("limit", `a Screen holds at most ${ITEMS_MAX} items`);
+  checkGeometry(item.x, item.y, item.width, item.height);
+  d.items[item.id] = item;
+  d.entries.push({ kind: "item", id: item.id, before: null, after: item });
+}
+
 function apply(d: Draft, op: Operation, ctx: Context): void {
   switch (op.type) {
     case "batch":
@@ -328,15 +333,12 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       return;
     case "addItem": {
       const it = op.item;
-      if (d.items[it.id]) fail("conflict", `item ${it.id} already exists`);
-      if (Object.keys(d.items).length >= ITEMS_MAX) fail("limit", `a Screen holds at most ${ITEMS_MAX} items`);
       if (d.layout && (it.x !== undefined || it.y !== undefined)) noFree(d, "pages are placed by order", "leave out x and y, and use reorder_items");
       // A page is the page size: width and height are an image's natural size or a tool's default, not a request.
       const page = d.layout ? PAGE_SIZE[d.layout] : null;
       const width = page?.width ?? it.width, height = page?.height ?? it.height;
       const slot = !page && (it.x === undefined || it.y === undefined) ? nextSlot(d, []) : null;
       const x = page ? 0 : it.x ?? slot!.x, y = page ? 0 : it.y ?? slot!.y;
-      checkGeometry(x, y, width, height);
       checkTitle(it.title);
       if (it.kind === "html-snapshot") {
         checkManifest(it.entry, it.assetManifest);
@@ -345,8 +347,7 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       const z = it.z ?? Math.max(0, ...Object.values(d.items).map((i) => i.z)) + 1;
       let item = (it.kind === "html-snapshot" ? { ...it, x, y, width, height, z, posterHash: ctx.posters.get(it.id) ?? null, revision: d.revision } : { ...it, x, y, width, height, z, revision: d.revision }) as CanvasItem;
       if (item.kind === "html-snapshot") item = stamped(d, item, ctx);
-      d.items[it.id] = item;
-      d.entries.push({ kind: "item", id: it.id, before: null, after: item });
+      addCommittedItem(d, item);
       return;
     }
     case "updateSnapshot": {
