@@ -56,7 +56,7 @@ expect last="modules ok"
 ```
 
 ```screens id=snap-patch
-add_media title=Landscape base64=b64:fixture:noise-a as=@M
+add_media title=Landscape base64=b64:fixture:noise-h as=@M
 add_object title=Photo entry=page.html height=300 files='[{"path":"page.html","content":"<p id=out></p><img id=hero src=hero.png><script>onload=()=>out.textContent=hero.naturalWidth</script>"},{"path":"hero.png","mediaId":"@M"},{"path":"old.css","content":"p{}"}]' as=@A
 get_media mediaId=@M
 expect last.usedIn.0.screenId=@S

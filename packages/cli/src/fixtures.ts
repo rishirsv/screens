@@ -168,7 +168,7 @@ export const FILE_FIXTURES: Readonly<Record<string, { readonly name: string; rea
   png: { name: "landing.png", bytes: () => png(640, 480, (x, y) => [x & 255, y & 255, 160]) },
   "png-small": { name: "badge.png", bytes: () => png(320, 200, (x, y) => [40, x & 255, y & 255]) },
   "png-large": { name: "poster.png", bytes: () => png(4000, 3000, (x, y) => [(x >> 4) & 255, (y >> 4) & 255, 90]) },
-  ...Object.fromEntries(["a", "b", "c", "d", "e", "f", "g"].map((k, i) => [`noise-${k}`, { name: `noise-${k}.png`, bytes: () => noise(i + 1) }])),
+  ...Object.fromEntries(["a", "b", "c", "d", "e", "f", "g", "h"].map((k, i) => [`noise-${k}`, { name: `noise-${k}.png`, bytes: () => noise(i + 1) }])),
   text: { name: "notes.txt", bytes: () => Buffer.from("not an image\n") },
   "archive-v99": { name: "future.screens", bytes: futureArchive },
   "archive-legacy-link": { name: "legacy.screens", bytes: legacyLinkArchive },
