@@ -105,6 +105,8 @@ expect last.screens.size=1 last.total>0
 
 ```screens id=snap-read-binary
 add_object title=Big files=fixture:big-image height=300 as=@B
+read_object itemId=@B format=manifest
+expect last.files.size=2 last.files.0.encoding=omitted last.files.0.bytes>0 last.files.1.encoding=omitted last.files.1.bytes>3000000 last.files.1.mediaType=image/bmp
 read_object itemId=@B format=files
 expect last.files.size=2 last.files.1.path=big.bmp last.files.1.encoding=omitted last.files.1.bytes>0 last.files.0.encoding=utf8
 read_object itemId=@B paths=big.bmp

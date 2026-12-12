@@ -579,21 +579,26 @@ server.registerTool("get_montage", {
 });
 
 server.registerTool("read_object", {
-  description: "Read an object. Default: the outline of its pieces, one line each (pid tag.class [name] \"text\" hidden). piece narrows to one piece; format: \"source\" gives HTML (the piece's, or the whole entry). format: \"files\" (implied by paths or binary) gives the bundle: text files as text, binary files (images, fonts, media) as path, size and hash only unless you name them in paths or pass binary=true for base64. To keep a file in update_object, pass its hash instead of its content.",
-  inputSchema: { screenId, itemId: z.string(), piece: z.string().optional(), format: z.enum(["outline", "source", "files"]).optional(), depth: z.number().int().min(0).optional(),
+  description: 'Read an object. Default is its piece outline. Use format "source" for HTML, optionally narrowed to a piece. Use "manifest" for file paths, hashes, types and byte sizes without contents. Use "files" for text and binary metadata. Name paths or pass binary=true to include binary files as base64. Reuse a file by hash or send only changed files with update_object mode="patch".',
+  inputSchema: { screenId, itemId: z.string(), piece: z.string().optional(), format: z.enum(["outline", "source", "manifest", "files"]).optional(), depth: z.number().int().min(0).optional(),
     paths: z.array(z.string()).optional().describe("Only these bundle files"), binary: z.boolean().optional().describe("Return every binary file as base64") },
 }, async ({ screenId, itemId, piece, format, depth, paths, binary }) => {
   const s = await service(); const doc = await s.read(screenId); const it = doc.items[itemId];
   if (!it || it.kind !== "html-snapshot") return failure(`${itemId} is not an object`);
   const as = format ?? (paths || binary ? "files" : "outline");
-  if (as === "files") {
-    const unknown = (paths ?? []).filter((p) => !(p in it.assetManifest));
+  if (as === "files" || as === "manifest") {
+    const unknown = (paths ?? []).filter((p) => !Object.hasOwn(it.assetManifest, p));
     if (unknown.length) return failure(`not in this object: ${unknown.join(", ")}`);
-    const files = await Promise.all(Object.entries(it.assetManifest).filter(([p]) => !paths || paths.includes(p)).map(async ([path, f]) => {
-      const textual = /^text\/|json|svg|javascript/.test(f.mediaType);
-      if (!textual && !binary && !paths) return { path, mediaType: f.mediaType, hash: f.hash, encoding: "omitted", bytes: (await s.readContent(f.hash)).byteLength };
-      const bytes = Buffer.from(await s.readContent(f.hash));
-      return { path, mediaType: f.mediaType, hash: f.hash, encoding: textual ? "utf8" : "base64", content: textual ? bytes.toString("utf8") : bytes.toString("base64") };
+    const entries = Object.entries(it.assetManifest).filter(([p]) => !paths || paths.includes(p));
+    const textual = (type: string) => /^text\/|json|svg|javascript/.test(type);
+    const metadataOnly = (type: string) => as === "manifest" || (!paths && !binary && !textual(type));
+    const omitted = entries.filter(([, f]) => metadataOnly(f.mediaType)).map(([, f]) => f.hash);
+    const sizes = omitted.length ? await s.contentSizes(omitted) : {};
+    const files = await Promise.all(entries.map(async ([path, { hash, mediaType }]) => {
+      if (metadataOnly(mediaType)) return { path, mediaType, hash, encoding: "omitted", bytes: sizes[hash] };
+      const bytes = Buffer.from(await s.readContent(hash));
+      const encoding = textual(mediaType) ? "utf8" : "base64";
+      return { path, mediaType, hash, encoding, content: bytes.toString(encoding) };
     }));
     return text({ itemId, revision: it.revision, entry: it.entry, contentVersion: it.contentVersion, files });
   }

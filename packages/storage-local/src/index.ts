@@ -37,6 +37,7 @@ export interface Library {
   /** Stores bytes once, by hash. Safe to call twice. */
   putContent(bytes: Uint8Array, kind?: "content" | "poster"): string;
   readContent(hash: string): Buffer | null;
+  contentSize(hash: string): number | null;
   hasContent(hash: string): boolean;
   /** A new, empty staging file. Under staging/, so recover() deletes it at the next start. */
   openStaging(name: string): StagingFile;
@@ -207,6 +208,10 @@ export function openLibrary(root: string, hooks: StorageHooks = {}): Library {
     readContent(hash) {
       if (!HASH.test(hash)) return null;
       try { return fs.readFileSync(path.join(content, hash)); } catch { return null; }
+    },
+    contentSize(hash) {
+      if (!HASH.test(hash)) return null;
+      return fs.statSync(path.join(content, hash), { throwIfNoEntry: false })?.size ?? null;
     },
     hasContent(hash) { return HASH.test(hash) && fs.existsSync(path.join(content, hash)); },
     openStaging(name) {
