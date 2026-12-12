@@ -28,7 +28,8 @@ For how to make a design look excellent, use the Screens design skills when you 
 
 ## Make an object
 
-- add_object takes files (index.html plus any assets) and a title. Every asset is in the bundle: inline CSS, bundle fonts as files with @font-face or use system font stacks, bundle images or base64 them. Objects have no network access; external URLs come back as diagnostics.
+- add_object takes files (index.html plus any assets) and a title. Objects have no network access. Bundle fonts with @font-face or use system font stacks.
+- Keep large base64 strings out of HTML, CSS and edit_object writes. Use relative paths such as <img src="images/hero.png">. Supply the file once with {path:"images/hero.png", mediaId:"…"} for a Media image, or {path:"images/hero.png", content:"…", encoding:"base64"} for new bytes. The Screen owns its files even if the Media item is deleted.
 - The service test-loads the page first. The result carries a poster (a picture of the page) and warnings. A page that never finishes loading within about 5 s is not saved. Look at the poster every time: it is the cheapest check you have.
 - When the person is watching, build in 2 to 4 calls: add_object with the head, styles and first section, then edit_object writes the rest into body (pos: "end"), so each part appears as it saves. When nobody is watching, one add_object is cheaper.
 - To show a large new object or rewrite before any of it is saved, send it in parts of about 4 KB with more: true. The person watches the draft; nothing is saved until the call without more.
@@ -40,7 +41,8 @@ For how to make a design look excellent, use the Screens design skills when you 
 
 - read_object gives the outline of its pieces, one line each: pid tag.class [name] "text" hidden. Read one piece's source with piece and format: "source", or every file with format: "files". Exact sizes, colors and text come from here, never from a poster.
 - edit_object applies a list of edits together or not at all, against the latest version, so the person's edits in between are kept. Each edit targets a piece by pid, or by a query ({tag, class, text, name}) that must match exactly one piece unless all is true. Edits: style, text, name, hidden, move, write new HTML (pos), remove, and find/replace in a file. On an object with no scripts it saves without the load wait; pass look: true to get a picture of the changed pieces.
-- update_object replaces most of an object or a multi-file bundle. It needs expectedRevision, keeps the object's ID, position and size, and keeps pieces whose data-pid you carry over. It is test-loaded like add_object; if the new page never loads, the previous version stays.
+- Use update_object with mode: "patch" and just the changed files to add or replace assets or rewrite a file. Other files and the entry stay in place. To delete files, pass remove: ["old.png"] with files: [] or with other changes. Set mode and remove on the final call when sending parts.
+- Without mode: "patch", update_object replaces the entire bundle and drops omitted files. It needs expectedRevision, keeps the object's ID, position and size, and keeps pieces whose data-pid you carry over. It is test-loaded like add_object; if the new page never loads, the previous version stays.
 - Choose between adding a new object and changing an existing one from the person's request and what is on the Screen. Neither is the default.
 - get_poster renders the current version, optionally cropped to some pieces.
 - To see a whole Screen at once, call get_montage: one image of every item at its place, with titles and strokes, plus a legend of each item's id, title and rect in image pixels. It works with no canvas open. To zoom, call it again with rect, a region in world units (world.x + imageX / scale). For one item at full resolution, use get_poster.
