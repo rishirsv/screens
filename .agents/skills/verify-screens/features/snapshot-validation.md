@@ -45,8 +45,7 @@ expect frames.@A.live=false dom.@A.surface=poster dom.@A.poster=doc.@A.poster
 mark
 arrange_items items='[{"itemId":"@A","width":600,"height":400}]'
 get_poster itemId=@A
-expect last.images.0.sha256=last.posterHash last.posterHash!=doc.@A.poster last.width=600 last.height=400
-wait dom.@A.surface=poster dom.@A.poster=last.posterHash frames.@A.live=false
+wait last.images.0.sha256=last.posterHash last.posterHash!=doc.@A.poster last.width=600 last.height=400 dom.@A.surface=poster dom.@A.poster=last.posterHash frames.@A.live=false
 shot @A as=responsive
 expect doc.rev=+1 storage.rev=doc.rev
 ```
@@ -101,4 +100,4 @@ expect last.status=committed doc.@A.poster=null last.poster=null last.warnings.0
 - The check runs before the Screen's commit queue, so a slow page never delays a drag. A snapshot can commit after an edit sent while it loaded.
 - `fault no-browser` takes the same branch as a failed Chrome launch. A machine with no Chrome at all is an environment check this fault does not replace.
 - A page that throws an uncaught error commits with a `script-error` warning, but the canvas then hides its live frame and shows only the poster.
-- The stored poster uses the item's size at load check. If its proportions no longer fit a resized board, the canvas requests a preview at the current size for zoom.
+- A stored poster belongs to the viewport used for its load check. A resize can change the page layout even when the aspect ratio stays the same. Visible frames, Library covers and agent reads request the committed size on demand.

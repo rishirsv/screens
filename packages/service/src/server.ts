@@ -14,6 +14,7 @@ import { openLibrary, type Library } from "@screens/storage-local";
 import { createFrameHandler, frameCapability } from "@screens/frames";
 import { CHUNK_BYTES, PROTOCOL_VERSION, contentVersionOf, decodeChunk, parseArchiveHead, parseClientMessage, type ClientMessage, type ImportOutcome, type LibraryOpenResult, type MontageAnswer, type OpenResult, type Outcome, type PosterAnswer, type ScreenSummary, type ServerMessage, type SnapshotCheck, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
 import { createValidator } from "@screens/validator";
+import { currentPosterHash, type StoredPoster } from "@screens/core";
 import { registryPath, screensHome, defaultHome, type Registry } from "./registry.ts";
 import { createDevControls, type DevControls } from "./dev.ts";
 import { createUploads } from "./uploads.ts";
@@ -77,7 +78,7 @@ function operationPayload(m: ClientMessage): string | null {
   }
 }
 /** What test-loading an operation's snapshots produced: posters for core, reports for the receipt, or a refusal. */
-interface Checked { readonly posters: ReadonlyMap<string, string>; readonly checks: readonly SnapshotCheck[]; readonly refusal: Extract<Outcome, { status: "failed" }> | null;
+interface Checked { readonly posters: Context["posters"]; readonly checks: readonly SnapshotCheck[]; readonly refusal: Extract<Outcome, { status: "failed" }> | null;
   /** Object content a piece edit produced that was test-loaded before the queue: itemId → contentVersion. */
   readonly validated?: ReadonlyMap<string, string> }
 const NOTHING_CHECKED: Checked = { posters: new Map(), checks: [], refusal: null };
@@ -267,12 +268,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       return { ...NOTHING_CHECKED, refusal: { status: "failed", error: { code: "invalid", message: `contentVersion ${t.contentVersion} does not match the bundle for ${t.itemId}` } } };
     const posterPixels = posterPixelsOf(doc.layout);
     const results = await Promise.all(targets.map((t) => validator.check({ ...t, read: readContent, ...(posterPixels ? { posterPixels } : {}) })));
-    const posters = new Map<string, string>();
+    const posters = new Map<string, StoredPoster>();
     const checks = targets.map((t, i): SnapshotCheck => {
       const r = results[i]!;
       const poster = r.status === "loaded" && r.poster ? { hash: lib.putContent(r.poster.bytes, "poster"), width: r.poster.width, height: r.poster.height } : null;
       // Keyed by item: targets are in order, so the last content an item gets decides its poster.
-      if (poster) posters.set(t.itemId, poster.hash); else posters.delete(t.itemId);
+      if (poster) posters.set(t.itemId, { posterHash: poster.hash, posterSize: { width: t.width, height: t.height } }); else posters.delete(t.itemId);
       return { itemId: t.itemId, contentVersion: t.contentVersion, poster, warnings: r.warnings };
     });
     const failed = results.findIndex((r) => r.status === "not-loaded");
@@ -307,11 +308,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const read = (h: string) => { const t = spec.produced.get(h); return t !== undefined ? new Uint8Array(Buffer.from(t, "utf8")) : readContent(h); };
     const posterPixels = posterPixelsOf(spec.doc.layout);
     const results = await Promise.all(targets.map((t) => validator.check({ entry: t.entry, manifest: t.manifest, width: t.width, height: t.height, read, ...(posterPixels ? { posterPixels } : {}) })));
-    const posters = new Map<string, string>(), validated = new Map<string, string>();
+    const posters = new Map<string, StoredPoster>(), validated = new Map<string, string>();
     const checks = targets.map((t, i): SnapshotCheck => {
       const r = results[i]!;
       const poster = r.status === "loaded" && r.poster ? { hash: lib.putContent(r.poster.bytes, "poster"), width: r.poster.width, height: r.poster.height } : null;
-      if (poster) posters.set(t.itemId, poster.hash);
+      if (poster) posters.set(t.itemId, { posterHash: poster.hash, posterSize: { width: t.width, height: t.height } });
       validated.set(t.itemId, t.contentVersion);
       return { itemId: t.itemId, contentVersion: t.contentVersion, poster, warnings: r.warnings };
     });
@@ -323,19 +324,20 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   const mergeChecked = (a: Checked, b: Checked): Checked => (b === NOTHING_CHECKED ? a : a === NOTHING_CHECKED ? b
     : { posters: new Map([...a.posters, ...b.posters]), checks: [...a.checks, ...b.checks], refusal: a.refusal ?? b.refusal, validated: b.validated });
 
-  // Pictures of objects whose content was saved without a load check (piece edits on script-free objects), or crops.
+  // Resized objects, objects saved without a load check, and crops.
   // Rendered on demand, keyed by content and size, and kept out of the document: a poster is never a new revision.
   const posterCache = new Map<string, Promise<PosterAnswer>>();
-  function objectPoster(screenId: string, itemId: string, pieces: readonly string[] = [], contentVersion?: string, atCurrentSize = false): Promise<PosterAnswer> {
-    const it = getDoc(screenId)?.items[itemId];
+  function objectPoster(screenId: string, itemId: string, pieces: readonly string[] = [], contentVersion?: string, size?: string): Promise<PosterAnswer> {
+    const doc = getDoc(screenId), it = doc?.items[itemId];
     if (!it || it.kind !== "html-snapshot") return Promise.reject(codeError("not-found", `${itemId} is not an object in Screen ${screenId}`));
     // A picture of exactly the version asked for, or none: never a later one under an earlier edit's result.
-    if (contentVersion !== undefined && it.contentVersion !== contentVersion)
-      return Promise.resolve({ itemId, contentVersion, hash: null, width: 0, height: 0, rect: null, warnings: [{ code: "poster", message: "the object changed since this version; get_poster shows the current one" }] });
+    if ((contentVersion !== undefined && it.contentVersion !== contentVersion) || (size !== undefined && size !== `${it.width}x${it.height}`))
+      return Promise.resolve({ itemId, contentVersion: contentVersion ?? it.contentVersion, hash: null, width: 0, height: 0, rect: null, warnings: [{ code: "poster", message: "the object changed since this version; get_poster shows the current one" }] });
     const clip = [...new Set(pieces)].filter((p) => /^[a-z][a-z0-9-]{0,23}$/.test(p)).sort();
-    if (!clip.length && it.posterHash && !atCurrentSize) return Promise.resolve({ itemId, contentVersion: it.contentVersion, hash: it.posterHash, width: it.width, height: it.height, rect: null, warnings: [] });
+    const stored = currentPosterHash(it, doc?.layout);
+    if (!clip.length && stored) return Promise.resolve({ itemId, contentVersion: it.contentVersion, hash: stored, width: it.width, height: it.height, rect: null, warnings: [] });
     // The pixel cap depends on the layout, so a slide never reuses a canvas object's smaller picture of the same content.
-    const posterPixels = posterPixelsOf(getDoc(screenId)?.layout);
+    const posterPixels = posterPixelsOf(doc?.layout);
     const key = `${it.contentVersion}:${it.width}x${it.height}:${clip.join(",")}:${posterPixels ?? ""}`;
     let p = posterCache.get(key);
     if (!p) {
@@ -371,7 +373,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       const it = doc.items[m.id]!;
       const pos = { x: m.at.x, y: m.at.y, w: m.at.w, h: m.at.h };
       if (it.kind === "reference-image") return { ...pos, hash: it.assetHash, mediaType: it.mediaType, fit: paged ? "contain" as const : "cover" as const };
-      const hash = it.posterHash ?? (await objectPoster(screenId, it.id).catch(() => null))?.hash ?? null;
+      const hash = (await objectPoster(screenId, it.id).catch(() => null))?.hash ?? null;
       if (!hash) warnings.push(`${it.id} has no poster yet: drawn as a gray box`);
       return { ...pos, hash, mediaType: "image/jpeg", fit: "fill" as const };
     }));
@@ -620,7 +622,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         const b = readContent(m.hash); if (!b) throw codeError("not-found", "no such content");
         return b.toString("base64");
       }
-      case "poster": return objectPoster(m.screenId, m.itemId, m.pieces, m.contentVersion, m.atCurrentSize);
+      case "poster": return objectPoster(m.screenId, m.itemId, m.pieces, m.contentVersion, m.size);
       case "montage": return screenMontage(m.screenId, m.rect, m.maxSize, m.labels ?? true);
       case "readContext": {
         const ctx = latestView(m.screenId, m.app, c.host), others = presence.others(m.screenId, c, m.lane);

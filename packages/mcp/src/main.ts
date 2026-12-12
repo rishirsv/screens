@@ -10,6 +10,7 @@ import { execFile } from "node:child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { currentPosterHash } from "@screens/core";
 import { guide, GUIDE_TOPICS, openingCanvas, type Host } from "./guide.ts";
 import { connectLocalService, contentVersionOf, isArchive, newId, PRESENCE_INCOMING_MS, PRESENCE_STATUS_MS, type Outcome, type Service } from "@screens/client";
 import { bundle, ensureService, type Registry } from "@screens/service";
@@ -348,7 +349,7 @@ server.registerTool("get_screen", {
   const p = page(Object.values(d.items).sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : 1)), n ?? 500, c);
   return text({ id: d.id, title: d.title, layout: d.layout ?? "canvas", revision: d.revision, strokes: Object.keys(d.strokes).length, threads: Object.keys(d.threads).length, totalItems: p.total, next: p.next,
     items: p.page.map((i) => ({ id: i.id, kind: i.kind, title: i.title, x: i.x, y: i.y, width: i.width, height: i.height, z: i.z, revision: i.revision,
-      ...(i.kind === "html-snapshot" ? { contentVersion: i.contentVersion, posterHash: i.posterHash, entry: i.entry, files: Object.keys(i.assetManifest), sourceReferenceIds: i.sourceReferenceIds } : {}) })) });
+      ...(i.kind === "html-snapshot" ? { contentVersion: i.contentVersion, posterHash: currentPosterHash(i, d.layout), entry: i.entry, files: Object.keys(i.assetManifest), sourceReferenceIds: i.sourceReferenceIds } : {}) })) });
 });
 
 // ── Drafts: an object sent in parts. Each part with `more` is appended here and shown on the canvas as a draft; the
@@ -537,7 +538,7 @@ server.registerTool("get_poster", { description: "A picture of an object's curre
 });
 
 server.registerTool("get_montage", {
-  description: "One image of a whole Screen: every item drawn from its stored picture at its place and stacking, with titles and strokes, plus a legend of each item's id, title and rect in image pixels (front to back). world is the region the image covers: world x = world.x + image x / scale. rect zooms to a region in world units; maxSize caps the longest side (default 1600). For one item at full resolution use get_poster.",
+  description: "One image of a whole Screen: every item drawn from its current picture at its place and stacking, with titles and strokes, plus a legend of each item's id, title and rect in image pixels (front to back). world is the region the image covers: world x = world.x + image x / scale. rect zooms to a region in world units; maxSize caps the longest side (default 1600). For one item at full resolution use get_poster.",
   inputSchema: { screenId, rect: z.object({ x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive() }).optional().describe("World region to show; default: everything"),
     maxSize: z.number().int().min(MONTAGE_SIZE_MIN).max(MONTAGE_SIZE_MAX).optional().describe(`Longest side in pixels, default ${MONTAGE_SIZE}`),
     labels: z.boolean().optional().describe("Draw item titles above items (default true)") },

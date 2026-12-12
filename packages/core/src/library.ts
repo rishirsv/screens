@@ -2,6 +2,7 @@
 // Facts about a Screen (title, cover, counts) are derived from its document by screenFacts() and never edited by an
 // operation. Folder, archive and last-opened state, and all of Media, are written only by library operations here.
 
+import { currentPosterHash } from "./model.ts";
 import type { Author, CanvasItem, ItemId, PagedLayout, ScreenDoc, ScreenId, Revision } from "./model.ts";
 import { pageOrder } from "./pages.ts";
 import type { OperationError } from "./operations.ts";
@@ -19,8 +20,7 @@ export interface ScreenFacts {
   /** The tile image: the poster of the top-left object, else the top-left reference image. On a Presentation or
    *  Document: the first page's poster or image. */
   readonly cover: string | null;
-  /** No stored poster to show (objects saved without a load check): the tile asks for this object's poster, at its
-   *  size. The first page of a Presentation or Document, else the top-left object of a canvas. */
+  /** The tile asks for the cover at this viewport when no matching poster is stored. */
   readonly coverObject?: { readonly itemId: ItemId; readonly contentVersion: string; readonly width: number; readonly height: number };
   /** Absent on a canvas, so facts written before layouts existed stay correct. */
   readonly layout?: PagedLayout;
@@ -135,9 +135,9 @@ export function screenFacts(doc: ScreenDoc): ScreenFacts {
   const byPlace = (a: { x: number; y: number }, b: { x: number; y: number }) => a.y - b.y || a.x - b.x;
   const poster = items.filter((i) => i.kind === "html-snapshot" && i.posterHash).sort(byPlace)[0];
   const image = items.filter((i) => i.kind === "reference-image").sort(byPlace)[0];
-  const cover = poster?.kind === "html-snapshot" ? poster.posterHash : image?.kind === "reference-image" ? image.assetHash : null;
-  const unchecked = cover ? undefined : items.filter((i) => i.kind === "html-snapshot").sort(byPlace)[0];
-  const coverObject = unchecked?.kind === "html-snapshot" ? { itemId: unchecked.id, contentVersion: unchecked.contentVersion, width: unchecked.width, height: unchecked.height } : undefined;
+  const cover = poster?.kind === "html-snapshot" ? currentPosterHash(poster) : image?.kind === "reference-image" ? image.assetHash : null;
+  const object = cover ? undefined : poster ?? items.filter((i) => i.kind === "html-snapshot").sort(byPlace)[0];
+  const coverObject = object?.kind === "html-snapshot" ? { itemId: object.id, contentVersion: object.contentVersion, width: object.width, height: object.height } : undefined;
   const imageHashes = imageHashesOf(items);
   return { title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, docRevision: doc.revision, itemCount: items.length, cover, ...(coverObject ? { coverObject } : {}), imageHashes };
 }

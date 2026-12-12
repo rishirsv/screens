@@ -8,6 +8,7 @@ import type { DroppedImage } from "../../engine/index.ts";
 import type { CanvasRuntime } from "../runtime.ts";
 import { ScreenCanvas } from "../ScreenCanvas.tsx";
 import { Icon } from "../icons.tsx";
+import type { ScreenCover } from "@screens/core";
 import { opening } from "../opening.ts";
 import { Grid, Thumb, type GridHandle, type GridSel } from "./Grid.tsx";
 import { MediaFocus } from "./MediaFocus.tsx";
@@ -452,8 +453,8 @@ function TileView({ t, ctx, folderName, archived, renaming, renameDraft, fresh, 
   return (
     <div className={`screens-tile kind-${t.kind}`} title={name} data-fresh={fresh ? "" : undefined} ref={target}>
       <div className="screens-tile-thumb">
-        {t.kind === "folder" ? <div className="screens-quad">{[0, 1, 2, 3].map((k) => <Thumb key={k} hash={t.covers[k]} />)}</div>
-          : t.kind === "screen" ? <Thumb hash={t.cover} page={t.layout} src={t.coverObject ? `/poster/${t.id}/${t.coverObject.itemId}/${t.coverObject.contentVersion}?s=${t.coverObject.width}x${t.coverObject.height}` : undefined} />
+        {t.kind === "folder" ? <div className="screens-quad">{[0, 1, 2, 3].map((k) => <Cover key={k} screen={t.covers[k]} />)}</div>
+          : t.kind === "screen" ? <Cover screen={t} />
           : <Thumb hash={t.assetHash} alt={t.title} />}
         <span className="screens-check-dot" aria-hidden="true">{selected && <Icon name="check" />}</span>
         {fresh && <span className="screens-new">New</span>}
@@ -466,6 +467,12 @@ function TileView({ t, ctx, folderName, archived, renaming, renameDraft, fresh, 
       ) : renaming ? <div className="screens-tile-label"><RenameInput initial={renameDraft ?? name} onDone={onRename} onCancel={onRenameCancel} /></div> : null}
     </div>
   );
+}
+
+function Cover({ screen }: { screen?: ScreenCover }) {
+  const obj = screen?.coverObject;
+  const src = obj ? `/poster/${screen.id}/${obj.itemId}/${obj.contentVersion}?s=${obj.width}x${obj.height}` : undefined;
+  return <Thumb key={src ?? screen?.cover} hash={screen?.cover} page={screen?.layout ?? (obj ? "canvas" : undefined)} src={src} />;
 }
 
 function DeleteConfirmation({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
