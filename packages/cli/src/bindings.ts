@@ -42,7 +42,7 @@ export const EFFECT_LAYERS = {
 
 /** How the doc encoder shows each ScreenDoc field. */
 export const DOC_FIELDS = {
-  id: "skip", layout: "header", schemaVersion: "skip", title: "header", revision: "header", createdAt: "skip", updatedAt: "skip", items: "table", strokes: "table", threads: "table",
+  id: "skip", parentScreenId: "skip", layout: "header", schemaVersion: "skip", title: "header", revision: "header", createdAt: "skip", updatedAt: "skip", items: "table", strokes: "table", threads: "table",
 } as const satisfies Record<keyof ScreenDoc, "skip" | "header" | "table">;
 
 /** How the event log counts each broadcast. */

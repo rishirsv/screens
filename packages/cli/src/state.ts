@@ -58,7 +58,7 @@ export function commentFields(t: Thread, c: Comment): Record<string, unknown> { 
 /** The doc layer: header fields, sizes, and every item, stroke, thread and comment keyed by ID. */
 export function docObject(doc: ScreenDoc | null): Record<string, unknown> {
   if (!doc) return { open: false };
-  const o: Record<string, unknown> = { id: doc.id, rev: doc.revision, title: doc.title, items: { size: Object.keys(doc.items).length }, strokes: { size: Object.keys(doc.strokes).length }, threads: { size: Object.keys(doc.threads).length } };
+  const o: Record<string, unknown> = { id: doc.id, parentScreenId: doc.parentScreenId, rev: doc.revision, title: doc.title, items: { size: Object.keys(doc.items).length }, strokes: { size: Object.keys(doc.strokes).length }, threads: { size: Object.keys(doc.threads).length } };
   for (const it of Object.values(doc.items)) o[it.id] = itemFields(it);
   for (const s of Object.values(doc.strokes)) o[s.id] = strokeFields(s);
   for (const t of Object.values(doc.threads)) { o[t.id] = threadFields(doc, t); for (const c of t.comments) o[c.id] = commentFields(t, c); }

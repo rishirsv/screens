@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
-import { isPagedLayout, planMontage, posterPixelsOf, applyInverse, applyLibraryInverse, applyLibraryOperation, applyOperation, checkScreen, contentHashes, emptyScreen, imageInfo, isScreenArchived, noteOpened, parseQuery, purgePlan, referencedHashes, searchMedia, snapshotContents, sourcesNeeded,
+import { isPagedLayout, planMontage, posterPixelsOf, applyInverse, applyLibraryInverse, applyLibraryOperation, applyOperation, copyDesigns, checkScreen, contentHashes, emptyScreen, imageInfo, isScreenArchived, noteOpened, parseQuery, purgePlan, referencedHashes, searchMedia, snapshotContents, sourcesNeeded,
   type Author, type CatalogChange, type Context, type GuardedInverse, type ImageInfo, type LibraryCatalog, type LibraryContext, type LibraryInverse, type LibraryOperation, type LibraryTransition, type Operation, type ScreenDoc, type Transition } from "@screens/core";
 import type { Rect } from "@screens/core";
 import { openLibrary, type Library } from "@screens/storage-local";
@@ -68,6 +68,7 @@ const payloadKey = (v: unknown) => crypto.createHash("sha256").update(JSON.strin
 function operationPayload(m: ClientMessage): string | null {
   switch (m.t) {
     case "op": return payloadKey([m.screenId, m.request !== undefined ? { request: m.request } : m.op]);
+    case "copyToParent": return payloadKey(["copyToParent", m.screenId, m.fromScreenId, m.itemIds]);
     case "history": return payloadKey([m.screenId, "history", m.direction]);
     case "libraryOp": return payloadKey(["library", m.op]);
     case "libraryHistory": return payloadKey(["library-history", m.direction]);
@@ -203,7 +204,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   const summaryOf = (cat: LibraryCatalog, id: string): ScreenSummary => {
     const s = cat.screens[id]!;
     return { id, damaged: s.damaged, title: s.facts.title, revision: s.facts.docRevision, createdAt: s.facts.createdAt, updatedAt: s.facts.updatedAt, itemCount: s.facts.itemCount,
-      folderId: s.folderId, archived: isScreenArchived(cat, id), lastOpenedAt: s.lastOpenedAt, layout: s.facts.layout ?? "canvas" };
+      parentScreenId: s.facts.parentScreenId, folderId: s.folderId, archived: isScreenArchived(cat, id), lastOpenedAt: s.lastOpenedAt, layout: s.facts.layout ?? "canvas" };
   };
   /** Image headers for every addMedia in an operation, read before the queue. */
   const imagesFor = (op: LibraryOperation): Map<string, ImageInfo> => {
@@ -429,7 +430,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       const injected = dev ? await dev.beforeWrite() : null;
       if (injected) { outcome = { status: "failed", error: injected }; remember(opId, { screenId, payload, outcome }); return { outcome }; }
       let changes: readonly CatalogChange[];
-      const committed: Outcome = { status: "committed", revision: t.doc.revision, ...(checked.checks.length ? { checks: checked.checks } : {}), ...(t.deltas.length ? { objects: t.deltas } : {}) };
+      const committed: Outcome = { status: "committed", revision: t.doc.revision, ...(t.copied ? { copied: t.copied } : {}), ...(checked.checks.length ? { checks: checked.checks } : {}), ...(t.deltas.length ? { objects: t.deltas } : {}) };
       // Files a transition wrote (piece edits, stamped ids) reach the store before the document names them.
       try { for (const [h, text] of t.produced) if (lib.putContent(new Uint8Array(Buffer.from(text, "utf8"))) !== h) throw new Error("content hash mismatch"); changes = lib.write(t.doc, { opId, screenId, payload, outcome: committed }); dev?.afterWrite(); }
       catch (e) { outcome = { status: "failed", error: { code: "storage", message: storageError(e).message } }; remember(opId, { screenId, payload, outcome }); return { outcome }; }
@@ -443,28 +444,52 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     return { outcome, inverse: t.ok ? t.inverse : undefined };
   }
 
+  function recordUndo(c: Conn, screenId: string, opId: string, inverse?: GuardedInverse) {
+    // Stamping piece ids changes nothing a person sees, so it is not something to undo.
+    if (!inverse || c.role !== "canvas" || inverse.entries.every(e => e.kind === "pieces" && e.steps.length === 0)) return;
+    const s = stackOf(c.sessionId, screenId);
+    s.undo.push({ opId, inverse }); if (s.undo.length > UNDO_LIMIT) s.undo.shift();
+    s.redo = []; sendHistory(c, screenId);
+  }
+
   async function handle(c: Conn, m: ClientMessage): Promise<unknown> {
     switch (m.t) {
       case "list": {
         const cat = lib.catalog(), q = (m.query ?? "").trim().toLowerCase();
         return Object.keys(cat.screens).map((id) => summaryOf(cat, id))
-          .filter((s) => s.archived === (m.archived ?? false) && (m.folderId === undefined || s.folderId === m.folderId) && (!q || s.title.toLowerCase().includes(q)))
+          .filter((s) => s.archived === (m.archived ?? false) && (m.parentScreenId === undefined || (s.parentScreenId ?? null) === m.parentScreenId)
+            && (m.folderId === undefined || s.folderId === m.folderId) && (!q || s.title.toLowerCase().includes(q)))
           .sort((a, b) => b.updatedAt - a.updatedAt);
       }
       case "create": {
         const title = (m.title ?? "").trim() || "Untitled";
         if (m.layout !== undefined && m.layout !== "canvas" && !isPagedLayout(m.layout)) throw codeError("invalid", `layout must be canvas, slides or a4`);
-        const doc = emptyScreen(crypto.randomUUID(), title.slice(0, 120), Date.now(), m.layout ?? "canvas");
+        if (m.itemIds !== undefined && m.parentScreenId === undefined) throw codeError("invalid", "Choose a parent Screen to copy from");
         return serial(LIBRARY, crypto.randomUUID(), async () => {
           // Checked on the library queue, so an archive or delete queued ahead of this cannot strand the new Screen.
           if (m.folderId) { const f = lib.catalog().folders[m.folderId]; if (!f || f.archivedAt !== null) throw codeError("not-found", `folder ${m.folderId} not found`); }
+          const parent = m.parentScreenId === undefined ? null : getDoc(m.parentScreenId);
+          if (m.parentScreenId !== undefined && (!parent || isScreenArchived(lib.catalog(), parent.id))) throw codeError("not-found", "Choose an active parent Screen");
+          if (parent && m.layout && (parent.layout ?? "canvas") !== m.layout) throw codeError("invalid", "An exploration uses its parent’s layout");
+          const now = Date.now();
+          let doc = emptyScreen(crypto.randomUUID(), title.slice(0, 120), now, parent?.layout ?? m.layout ?? "canvas");
+          let copied;
+          if (parent) {
+            doc = { ...doc, parentScreenId: parent.id };
+            if (m.itemIds !== undefined) {
+              const t = copyDesigns(parent, doc, m.itemIds, { now, author: authorOf(c) }, crypto.randomUUID());
+              if (!t.ok) throw codeError(t.error.code, t.error.message);
+              doc = t.doc;
+              copied = t.copied;
+            }
+          }
           publishCatalog(lib.write(doc), lib.catalog(), null, c.sessionId); docs.set(doc.id, doc);
           if (m.folderId) {
             const t = applyLibraryOperation(lib.catalog(), { type: "moveScreens", screenIds: [doc.id], folderId: m.folderId }, { now: Date.now(), author: authorOf(c), images: new Map() });
             if (!t.ok) throw codeError(t.error.code, `the Screen was created but not filed: ${t.error.message}`);
             publishCatalog(t.changes, lib.commitCatalog(t.changes, true), null, c.sessionId);
           }
-          return { id: doc.id, title: doc.title };
+          return { id: doc.id, title: doc.title, parentScreenId: doc.parentScreenId, copied };
         });
       }
       case "openLibrary": {
@@ -539,6 +564,17 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         const r: OpenResult = { doc, frameOrigin, frameCapability: frameCapability(secret, m.screenId), canUndo: s.undo.length > 0, canRedo: s.redo.length > 0 };
         return r;
       }
+      case "copyToParent": return serial(m.screenId, m.opId, async () => {
+        const { outcome, inverse } = await commit(c, m.screenId, m.opId, operationPayload(m)!, (doc, ctx) => {
+          const source = getDoc(m.fromScreenId);
+          if (!source || source.parentScreenId !== doc.id) return { ok: false, error: { code: "invalid", message: "Choose an exploration of this Screen" } };
+          if (isScreenArchived(lib.catalog(), doc.id) || isScreenArchived(lib.catalog(), source.id))
+            return { ok: false, error: { code: "invalid", message: "Restore archived Screens before copying" } };
+          return copyDesigns(source, doc, m.itemIds, ctx, crypto.randomUUID());
+        });
+        recordUndo(c, m.screenId, m.opId, inverse);
+        return outcome;
+      });
       case "op": {
         // An op may name only content the store holds: upload first. Not remembered, so the same opId works once uploaded.
         if (!receipts.has(m.opId)) {
@@ -568,13 +604,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
               return { ok: false, error: { code: "conflict", message: `${x.itemId} changed while its new version was being checked; try again` } };
             return t;
           }, checked, m.lane, m.request !== undefined ? payloadKey([m.screenId, m.op]) : undefined);
-          // Stamping piece ids changes nothing a person sees, so it is not something to undo.
-          const invisible = !!inverse && inverse.entries.every((e) => e.kind === "pieces" && e.steps.length === 0);
-          if (inverse && c.role === "canvas" && !invisible) {
-            const s = stackOf(c.sessionId, m.screenId);
-            s.undo.push({ opId: m.opId, inverse }); if (s.undo.length > UNDO_LIMIT) s.undo.shift();
-            s.redo = []; sendHistory(c, m.screenId);
-          }
+          recordUndo(c, m.screenId, m.opId, inverse);
           if (c.role === "agent") presence.opSettled(c, m.screenId, m.lane, m.opId, outcome);
           return note && outcome.status === "committed" ? { ...outcome, note } : outcome;
         });

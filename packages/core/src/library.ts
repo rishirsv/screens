@@ -15,6 +15,7 @@ export interface FolderEntry { readonly id: FolderId; readonly name: string; rea
 
 /** Derived from the Screen document only. */
 export interface ScreenFacts {
+  readonly parentScreenId?: ScreenId;
   readonly title: string; readonly createdAt: number; readonly updatedAt: number; readonly docRevision: Revision; readonly itemCount: number;
   /** The tile image: the poster of the top-left object, else the top-left reference image. On a Presentation or
    *  Document: the first page's poster or image. */
@@ -125,11 +126,12 @@ export function applyChanges(cat: LibraryCatalog, changes: readonly CatalogChang
 
 export function screenFacts(doc: ScreenDoc): ScreenFacts {
   const items = Object.values(doc.items);
+  const link = doc.parentScreenId ? { parentScreenId: doc.parentScreenId } : {};
   if (doc.layout) {
     const first = pageOrder(items)[0];
     const cover = !first ? null : first.kind === "reference-image" ? first.assetHash : first.posterHash;
     const coverObject = first?.kind === "html-snapshot" && !first.posterHash ? { itemId: first.id, contentVersion: first.contentVersion, width: first.width, height: first.height } : undefined;
-    return { title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, docRevision: doc.revision, itemCount: items.length, cover, ...(coverObject ? { coverObject } : {}),
+    return { ...link, title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, docRevision: doc.revision, itemCount: items.length, cover, ...(coverObject ? { coverObject } : {}),
       imageHashes: imageHashesOf(items), layout: doc.layout };
   }
   const byPlace = (a: { x: number; y: number }, b: { x: number; y: number }) => a.y - b.y || a.x - b.x;
@@ -139,7 +141,7 @@ export function screenFacts(doc: ScreenDoc): ScreenFacts {
   const unchecked = cover ? undefined : items.filter((i) => i.kind === "html-snapshot").sort(byPlace)[0];
   const coverObject = unchecked?.kind === "html-snapshot" ? { itemId: unchecked.id, contentVersion: unchecked.contentVersion, width: unchecked.width, height: unchecked.height } : undefined;
   const imageHashes = imageHashesOf(items);
-  return { title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, docRevision: doc.revision, itemCount: items.length, cover, ...(coverObject ? { coverObject } : {}), imageHashes };
+  return { ...link, title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, docRevision: doc.revision, itemCount: items.length, cover, ...(coverObject ? { coverObject } : {}), imageHashes };
 }
 
 /** After a Screen commit or a reconcile: the entry with new facts and its owned fields kept. null when nothing changed. */

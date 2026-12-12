@@ -9,7 +9,7 @@ import { connectWebSocketTransport, type ServiceTransport, type RequestBody } fr
 import type { ClientMessage, ServerMessage } from "@screens/protocol";
 import { bundle, canvasAssets, ensureService, openingConfigScript, readOpeningConfig, screensHome } from "@screens/service";
 
-const allowed = new Set(["list", "create", "openLibrary", "libraryOp", "libraryHistory", "purge", "searchMedia", "open", "op", "history", "status", "upload", "importScreen", "poster"]);
+const allowed = new Set(["list", "create", "copyToParent", "openLibrary", "libraryOp", "libraryHistory", "purge", "searchMedia", "open", "op", "history", "status", "upload", "importScreen", "poster"]);
 const posts = new Set(["transient", "context", "leave", "viewCommandAnswer"]);
 const meta = { ui: { visibility: ["app"] } };
 // App-only relay tools return structuredContent.value; bridge.ts never reads content text on success.

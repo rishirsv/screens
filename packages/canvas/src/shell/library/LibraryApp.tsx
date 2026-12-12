@@ -302,7 +302,7 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
     } catch (e) { toast(`Couldn't create folder: ${e instanceof Error ? e.message : e}`, false, true); setCreating(true); }
   };
   const newScreen = async () => {
-    try { const s = await svc.createScreen("Untitled", route.kind === "folder" ? route.id : undefined, row?.layout); navigate({ kind: "screen", id: s.id }); }
+    try { const s = await svc.createScreen("Untitled", { folderId: route.kind === "folder" ? route.id : undefined, layout: row?.layout }); navigate({ kind: "screen", id: s.id }); }
     catch (e) { toast(`Couldn't create Screen: ${e instanceof Error ? e.message : e}`, false, true); }
   };
   const addMedia = async (files: readonly File[]) => {

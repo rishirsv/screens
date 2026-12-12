@@ -129,7 +129,7 @@ export interface GuardedInverse { readonly entries: readonly InverseEntry[] }
 
 export type Transition =
   | { readonly ok: false; readonly error: OperationError }
-  | { readonly ok: true; readonly doc: ScreenDoc; readonly inverse: GuardedInverse; readonly produced: ReadonlyMap<string, string>; readonly deltas: readonly ObjectDelta[]; readonly contents: readonly ObjectContent[] };
+  | { readonly ok: true; readonly doc: ScreenDoc; readonly copied?: Readonly<Record<ItemId, ItemId>>; readonly inverse: GuardedInverse; readonly produced: ReadonlyMap<string, string>; readonly deltas: readonly ObjectDelta[]; readonly contents: readonly ObjectContent[] };
 
 /** Object content a transition wrote itself (piece edits, stamping, undo). inert content needs no load check before commit. */
 export interface ObjectContent extends SnapshotContent { readonly inert: boolean }
@@ -207,6 +207,42 @@ export function applyOperation(doc: ScreenDoc, op: Operation, ctx: Context): Tra
   if (draft.entries.length === 0) return { ok: false, error: { code: "invalid", message: "operation changes nothing" } };
   relayout(draft);
   return done(doc, draft, ctx, draft.entries);
+}
+
+/** Copy a selection between linked Screens as one add batch. The bytes, posters and piece IDs already belong
+ *  to committed content. Keep the selection's spacing and stacking, and remap only references inside it. */
+export function copyDesigns(source: ScreenDoc, target: ScreenDoc, itemIds: readonly ItemId[], ctx: Pick<Context, "now" | "author">, copyId: string): Transition {
+  if (source.layout !== target.layout || (target.parentScreenId !== source.id && source.parentScreenId !== target.id))
+    return { ok: false, error: { code: "invalid", message: "These Screens are not linked in the same layout" } };
+  if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > ITEMS_MAX || new Set(itemIds).size !== itemIds.length)
+    return { ok: false, error: { code: "invalid", message: "Choose distinct items to copy" } };
+  const items: CanvasItem[] = [];
+  for (const id of itemIds) {
+    if (typeof id !== "string" || !Object.hasOwn(source.items, id)) return { ok: false, error: { code: "not-found", message: "A selected item is missing" } };
+    items.push(source.items[id]!);
+  }
+  items.sort(byStack);
+  const ids = new Map(items.map((it, i) => [it.id, `${copyId}-${i}`]));
+  const slot = nextSlot(target, []);
+  const dx = slot.x - Math.min(...items.map(it => it.x)), dy = slot.y - Math.min(...items.map(it => it.y));
+  const top = Math.max(0, ...Object.values(target.items).map(it => it.z));
+  const posters = new Map<string, string>();
+  const images: Operation[] = [], objects: Operation[] = [];
+  // Add images first so a snapshot can name a source even when the image sits above it.
+  items.forEach((it, index) => {
+    const id = ids.get(it.id)!;
+    const base = { id, title: it.title, width: it.width, height: it.height, z: top + index + 1,
+      ...(!target.layout ? { x: it.x + dx, y: it.y + dy } : {}) };
+    if (it.kind === "reference-image") {
+      images.push({ type: "addItem", item: { ...base, kind: it.kind, assetHash: it.assetHash, mediaType: it.mediaType } });
+    } else {
+      if (it.posterHash) posters.set(id, it.posterHash);
+      objects.push({ type: "addItem", item: { ...base, kind: it.kind, entry: it.entry, contentVersion: it.contentVersion, assetManifest: it.assetManifest,
+        sourceReferenceIds: it.sourceReferenceIds.flatMap(ref => ids.get(ref) ?? []) } });
+    }
+  });
+  const t = applyOperation(target, { type: "batch", ops: [...images, ...objects] }, { now: ctx.now, author: ctx.author, posters });
+  return t.ok ? { ...t, copied: Object.fromEntries(ids) } : t;
 }
 
 /** Applies an inverse through the same guarded path. The returned inverse re-applies the original (redo). */
@@ -776,6 +812,7 @@ export function checkScreen(raw: unknown): { readonly ok: true; readonly doc: Sc
     if (!raw || typeof raw !== "object") fail("invalid", "the Screen document is not an object");
     const doc = readDoc(raw);
     if (typeof doc.id !== "string" || !SCREEN_ID.test(doc.id)) fail("invalid", "bad Screen id");
+    if (doc.parentScreenId !== undefined && (typeof doc.parentScreenId !== "string" || !SCREEN_ID.test(doc.parentScreenId) || doc.parentScreenId === doc.id)) fail("invalid", "bad parent Screen id");
     if (doc.schemaVersion !== 1) fail("invalid", `unknown Screen schema version ${String(doc.schemaVersion)}`);
     if ("layout" in doc && !isPagedLayout(doc.layout)) fail("invalid", `unknown Screen layout ${String(doc.layout)}`);
     checkTitle(doc.title);
