@@ -13,7 +13,7 @@ import { z } from "zod";
 import { guide, GUIDE_TOPICS, openingCanvas, type Host } from "./guide.ts";
 import { connectLocalService, contentVersionOf, isArchive, newId, PRESENCE_INCOMING_MS, PRESENCE_STATUS_MS, type Outcome, type Service } from "@screens/client";
 import { bundle, ensureService, type Registry } from "@screens/service";
-import { MONTAGE_SIZE, MONTAGE_SIZE_MAX, MONTAGE_SIZE_MIN, docRects, imageInfo, normalizeBundlePath, outline, pieceSource, pieceTree, threadPoint, usedIn, type AssetManifest, type EditInput, type HtmlSnapshotItem, type ItemId, type LibraryOperation, type LibraryRef, type MediaEntry, type Operation, type Rect, type ScreenDoc, type Thread, type ThreadPosition } from "@screens/core";
+import { FRAGMENT_MAX, MONTAGE_SIZE, MONTAGE_SIZE_MAX, MONTAGE_SIZE_MIN, docRects, imageInfo, normalizeBundlePath, outline, pieceSource, pieceTree, threadPoint, usedIn, type AssetManifest, type EditInput, type HtmlSnapshotItem, type ItemId, type LibraryOperation, type LibraryRef, type MediaEntry, type Operation, type Rect, type ScreenDoc, type Thread, type ThreadPosition } from "@screens/core";
 
 /** Host-specific text comes from the plugin's --host argument, never from guessing the client. */
 const hostArg = process.argv.indexOf("--host");
@@ -526,7 +526,8 @@ const editSchema = z.object({
   name: z.string().nullable().optional().describe("The layer name people see; null clears it"),
   hidden: z.boolean().optional(),
   move: z.union([z.object({ before: target }), z.object({ after: target }), z.object({ into: target, pos: z.enum(["start", "end"]).optional() })]).optional(),
-  write: z.string().optional().describe("Balanced HTML to insert; new elements become pieces"),
+  write: z.string().max(FRAGMENT_MAX, `Write at most ${FRAGMENT_MAX} characters. Attach large assets with update_object mode="patch" and use their relative paths.`)
+    .optional().describe("Balanced HTML to insert. Reference images by bundle path."),
   pos: z.enum(["start", "end", "before", "after", "inner", "replace"]).optional().describe("Where write goes relative to at (default end)"),
   remove: z.literal(true).optional(),
   find: z.string().optional().describe("Exact text to replace in a file: for CSS rules, head or scripts, not pieces"),
