@@ -74,7 +74,8 @@ expect last.error.code=conflict
 expect doc.rev=+1 last.error.code=not-found storage.rev=doc.rev
 service restart
 read_object itemId=@A format=files
-expect last.entry=page.html last.files.size=3 last.files.1.mediaType=image/png last.files.1.bytes=3241953 frames.@A.load=ready
+expect last.entry=page.html last.files.size=3 last.files.1.mediaType=image/png last.files.1.bytes=3241953
+wait frames.@A.load=ready
 click @A
 inside @A text #out
 expect last=1200
