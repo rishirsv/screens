@@ -7,6 +7,7 @@ An agent adds a self-contained HTML bundle to a Screen, updates it in place, and
 - `snap-add`: `add_object` commits an item. HTML, CSS, images and ES modules are inlined, relative and dynamic imports included.
 - `snap-replay`: the same `opId` and payload returns the same `itemId` and revision. The same `opId` with a different payload fails.
 - `snap-update`: `update_object` keeps the item's ID, position and size, swaps `contentVersion`, and the open canvas remounts that frame.
+- `snap-patch`: attach a Media image, patch files without resending it, and keep a working copy across a restart. A full replacement still drops omitted files.
 - `snap-read`: `read_object` and `get_screen` return the bundle and the item; `list_screens` and `get_screen` page with `limit` and `cursor`.
 - `snap-read-binary`: `read_object` returns binary files as size and hash unless asked, and `update_object` keeps a file by its hash.
 - `snap-image`: `add_image` adds a reference image.
@@ -54,6 +55,34 @@ inside @A text #out
 expect last="modules ok"
 ```
 
+```screens id=snap-patch
+add_media title=Landscape base64=b64:fixture:noise-h as=@M
+add_object title=Photo entry=page.html height=300 files='[{"path":"page.html","content":"<p id=out></p><img id=hero src=hero.png><script>onload=()=>out.textContent=hero.naturalWidth</script>"},{"path":"hero.png","mediaId":"@M"},{"path":"old.css","content":"p{}"}]' as=@A
+get_media mediaId=@M
+expect last.usedIn.0.screenId=@S
+archive targets='[{"kind":"media","id":"@M"}]'
+mark
+update_object itemId=@A mode=patch expectedRevision=1 files='[{"path":"new.css","content":"body{}"}]' remove=old.css opId=patch-photo
+expect doc.rev=+1 service.uploads.offered=+6 doc.@A.files has new.css
+update_object itemId=@A mode=patch expectedRevision=1 files='[{"path":"new.css","content":"body{}"}]' remove=old.css opId=patch-photo
+expect doc.rev=+1 last.revision=2
+!update_object itemId=@A mode=patch expectedRevision=1 files=fixture:plain
+expect last.error.code=conflict
+!update_object itemId=@A mode=patch expectedRevision=2 files=[] remove=page.html
+!update_object itemId=@A mode=patch expectedRevision=2 files='[{"path":"./new.css","content":"body{}"}]' remove=new.css
+!update_object itemId=@A mode=patch expectedRevision=2 files='[{"path":"hero.png","mediaId":"unknown"}]'
+expect doc.rev=+1 last.error.code=not-found storage.rev=doc.rev
+service restart
+read_object itemId=@A format=files
+expect last.entry=page.html last.files.size=3 last.files.1.mediaType=image/png last.files.1.bytes=3241953
+wait frames.@A.load=ready
+click @A
+inside @A text #out
+expect last=1200
+update_object itemId=@A expectedRevision=2 files=fixture:plain
+expect doc.@A.files.size=1 doc.@A.files has index.html storage.rev=doc.rev
+```
+
 ```screens id=snap-live
 add_object title=Live files=fixture:plain height=300 as=@A
 update_object itemId=@A expectedRevision=1 files=fixture:modules
@@ -77,6 +106,8 @@ expect last.screens.size=1 last.total>0
 
 ```screens id=snap-read-binary
 add_object title=Big files=fixture:big-image height=300 as=@B
+read_object itemId=@B format=manifest
+expect last.files.size=2 last.files.0.encoding=omitted last.files.0.bytes>0 last.files.1.encoding=omitted last.files.1.bytes>3000000 last.files.1.mediaType=image/bmp
 read_object itemId=@B format=files
 expect last.files.size=2 last.files.1.path=big.bmp last.files.1.encoding=omitted last.files.1.bytes>0 last.files.0.encoding=utf8
 read_object itemId=@B paths=big.bmp

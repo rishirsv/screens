@@ -416,22 +416,21 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
       .catch(() => { opening?.mark("poster.failed", { itemId: item.id }); });
     return () => { active = false; };
   }, [bridge, imageHash, item.kind, item.sync, rt]);
-  const cachedSrcdocHtml = bridge && live && item.contentVersion ? appSrcdocCache.get(item.contentVersion) : null;
-  const resolvedSrcdoc = cachedSrcdocHtml ?? (srcdoc?.version === item.contentVersion ? srcdoc.html : null);
+  // Only a new committed bundle needs inlining. Moving or resizing creates a new item with the same bytes.
+  const version = bridge && live ? saved?.contentVersion : undefined;
+  const resolvedSrcdoc = !version ? null : srcdoc?.version === version ? srcdoc.html : appSrcdocCache.get(version);
   useEffect(() => {
-    if (!bridge || !live || savedItem?.kind !== "html-snapshot" || savedItem.contentVersion !== item.contentVersion) { setSrcdoc(null); return; }
-    if (cachedSrcdocHtml !== null) return;
-    const version = savedItem.contentVersion;
+    if (!version || !saved) { setSrcdoc(null); return; }
     let active = true;
     const run = async () => {
       const html = await appSrcdocCache.load(version, async () => {
         const readStart = opening?.now();
-        const uniqueHashes = [...new Set(Object.values(savedItem.assetManifest).map((a) => a.hash))];
+        const uniqueHashes = [...new Set(Object.values(saved.assetManifest).map((a) => a.hash))];
         const entries = await Promise.all(uniqueHashes.map(async (h) => [h, await rt.client.readContent(h)] as const));
         opening?.duration("bundle.read", readStart, { itemId: item.id, gen, files: entries.length, bytes: entries.reduce((n, [, b]) => n + b.byteLength, 0) });
         const files = new Map(entries);
         const inlineStart = opening?.now();
-        const inlined = inlineBundle(savedItem.entry, savedItem.assetManifest, (h) => files.get(h) ?? null).html;
+        const inlined = inlineBundle(saved.entry, saved.assetManifest, (h) => files.get(h) ?? null).html;
         opening?.duration("bundle.inline", inlineStart, { itemId: item.id, gen, chars: inlined.length });
         const csp = HOST_CSP("'none'").replace(/; frame-ancestors .*/, "");
         return `<meta http-equiv="Content-Security-Policy" content="${csp}">${inlined}`;
@@ -440,7 +439,7 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
     };
     void run().catch(() => { opening?.mark("bundle.failed", { itemId: item.id, gen }); if (active) setSrcdoc(null); });
     return () => { active = false; };
-  }, [bridge, live, savedItem, item.contentVersion, rt]);
+  }, [version, rt]);
   const [kept, setKept] = useState<HostSource | null>(null);
   let surface: ReactNode = null, current: HostSource | null = null;
   if (item.kind === "reference-image" && item.assetHash) surface = <img src={(item.sync !== "committed" && rt.localImage(item.assetHash)) || (bridge ? contentUrl ?? undefined : `/content/${item.assetHash}`)} alt="" draggable={false} />;

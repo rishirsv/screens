@@ -99,6 +99,7 @@ export interface Service {
   exportScreen(screenId: ScreenId): Promise<{ readonly parts: readonly Uint8Array[]; readonly bytes: number; readonly revision: number; readonly files: number }>;
   /** Uploads an export's header and files, then restores the Screen with its IDs. A lost answer is asked about by opId. */
   importScreen(archive: Uint8Array, opId?: string): Promise<ImportOutcome>;
+  contentSizes(hashes: readonly string[]): Promise<Readonly<Record<string, number>>>;
   readContent(hash: string): Promise<Uint8Array>;
   /** An object's picture for its current content (rendered if needed), optionally cropped to pieces. */
   poster(screenId: ScreenId, itemId: string, pieces?: readonly string[], contentVersion?: string): Promise<PosterAnswer>;
@@ -315,6 +316,7 @@ export function connectService(transport: ServiceTransport): Service {
       // The service owns replay: the same opId and header returns the receipt, a different header under that opId is refused.
       return resilient(() => request<ImportOutcome>({ t: "importScreen", opId, head }));
     },
+    contentSizes: (hashes) => request({ t: "contentSizes", hashes }),
     readContent,
     montage: (screenId, o = {}) => request<MontageAnswer>({ t: "montage", screenId, ...o }),
     poster: (screenId, itemId, pieces, contentVersion) => request<PosterAnswer>({ t: "poster", screenId, itemId, ...(pieces?.length ? { pieces } : {}), ...(contentVersion ? { contentVersion } : {}) }),

@@ -24,7 +24,7 @@ export interface ScreenFacts {
   readonly coverObject?: { readonly itemId: ItemId; readonly contentVersion: string; readonly width: number; readonly height: number };
   /** Absent on a canvas, so facts written before layouts existed stay correct. */
   readonly layout?: PagedLayout;
-  /** Reference-image asset hashes, for "Used in". */
+  /** Image hashes from references and object files, for "Used in". */
   readonly imageHashes: readonly string[];
 }
 
@@ -142,9 +142,10 @@ export function screenFacts(doc: ScreenDoc): ScreenFacts {
   return { title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, docRevision: doc.revision, itemCount: items.length, cover, ...(coverObject ? { coverObject } : {}), imageHashes };
 }
 
-/** After a Screen commit or a reconcile: the entry with new facts and its owned fields kept. null when nothing changed. */
-const imageHashesOf = (items: readonly CanvasItem[]) => [...new Set(items.flatMap((i) => (i.kind === "reference-image" ? [i.assetHash] : [])))].sort();
+const imageHashesOf = (items: readonly CanvasItem[]) => [...new Set(items.flatMap((i) => i.kind === "reference-image" ? [i.assetHash]
+  : Object.values(i.assetManifest).filter((a) => a.mediaType.startsWith("image/")).map((a) => a.hash)))].sort();
 
+/** After a Screen commit or a reconcile: the entry with new facts and its owned fields kept. null when nothing changed. */
 export function syncScreen(cat: LibraryCatalog, doc: ScreenDoc): CatalogChange | null {
   const facts = screenFacts(doc), cur = cat.screens[doc.id];
   if (cur && same(cur.facts, facts)) return null;

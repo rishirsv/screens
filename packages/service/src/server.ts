@@ -616,6 +616,17 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       }
       case "upload": return { held: uploads.held(m.hash, m.size) };
       case "importScreen": return importScreen(m.opId, m.head, operationPayload(m)!);
+      case "contentSizes": {
+        if (!Array.isArray(m.hashes)) throw codeError("invalid", "expected content hashes");
+        const sizes: Record<string, number> = {};
+        for (const hash of new Set(m.hashes)) {
+          if (typeof hash !== "string") throw codeError("invalid", "expected content hash");
+          const size = lib.contentSize(hash);
+          if (size === null) throw codeError("not-found", "no such content");
+          sizes[hash] = size;
+        }
+        return sizes;
+      }
       case "readContent": {
         const b = readContent(m.hash); if (!b) throw codeError("not-found", "no such content");
         return b.toString("base64");

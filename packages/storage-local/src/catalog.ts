@@ -1,6 +1,6 @@
 // The library catalog on disk: catalog.json { seq, catalog, stamps } plus catalog.log, one JSON line { seq, changes, stamps? }
 // per change set. Internal to storage-local. A torn last line is ignored: nothing was acknowledged before its fsync.
-// stamps: ScreenId → "mtimeMs:size" of the document file the facts came from, so a load re-reads only changed documents.
+// stamps: ScreenId → versioned file stamp, so a load re-reads only changed documents or outdated facts.
 // receipt: the library operation the line commits, so its outcome survives a crash between the append and the answer.
 
 import fs from "node:fs";
@@ -8,6 +8,8 @@ import path from "node:path";
 import { applyChanges, emptyCatalog, type CatalogChange, type LibraryCatalog } from "@screens/core";
 
 const COMPACT_LINES = 2000, COMPACT_BYTES = 2e6, RECEIPTS = 256;
+// Earlier catalogs indexed only standalone images. Refresh their Media usage once, without changing any Screen.
+const FACTS_PREFIX = "images:";
 
 /** A committed operation's receipt as storage keeps it. payload is the service's digest of the request; outcome is opaque here. */
 export interface StoredReceipt { readonly opId: string; readonly screenId: string; readonly payload: string; readonly outcome: unknown }
@@ -82,9 +84,10 @@ export function openCatalogStore(dir: string): CatalogStore {
 
   return {
     get: () => catalog,
-    stamp: (id) => stamps[id],
+    stamp: (id) => stamps[id]?.startsWith(FACTS_PREFIX) ? stamps[id].slice(FACTS_PREFIX.length) : undefined,
     receipts: () => receipts,
-    commit(changes, durable, st, receipt) {
+    commit(changes, durable, fileStamps, receipt) {
+      const st = fileStamps && Object.fromEntries(Object.entries(fileStamps).map(([id, s]) => [id, s === null ? null : FACTS_PREFIX + s]));
       if (broken) throw new Error(`the library catalog stopped accepting writes after a failed flush: ${broken.message}`);
       if (changes.length === 0 && !st && !receipt) return catalog;
       // Stage, write, then install: a failed append leaves memory as it was on disk.

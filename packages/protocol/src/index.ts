@@ -151,6 +151,8 @@ export type ClientMessage =
   | { readonly t: "upload"; readonly reqId: string; readonly hash: string; readonly size: number }
   /** Restore an exported Screen whose header and files are uploaded. `head` is the header's hash. Answer: ImportOutcome. */
   | { readonly t: "importScreen"; readonly reqId: string; readonly opId: OperationId; readonly head: string }
+  /** Byte lengths keyed by hash, without transferring file contents. */
+  | { readonly t: "contentSizes"; readonly reqId: string; readonly hashes: readonly string[] }
   | { readonly t: "readContent"; readonly reqId: string; readonly hash: string }
   /** The object's picture. atCurrentSize renders at its committed size when the saved picture no longer fits.
    *  pieces crops it to their union. Answer: PosterAnswer. */
