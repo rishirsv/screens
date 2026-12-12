@@ -6,6 +6,7 @@ Before a snapshot commits, the service test-loads it in headless Chrome under th
 
 - `val-poster`: an add stores a poster, links it to the item and returns it as an image. An update replaces it.
 - `val-canvas-poster`: at fit, items with posters are not live and draw the poster, not the placeholder.
+- `val-resize`: a same-ratio resize across a breakpoint refreshes a non-live frame and the agent receives the new picture.
 - `val-network`: a page that asks the network commits with a `network` warning.
 - `val-broken-update`: a page that never loads is refused. An update leaves the old content, poster and live frame untouched.
 - `val-fetch`: `get_poster` returns the committed poster after a service restart.
@@ -34,6 +35,20 @@ add_object title=Far files=fixture:plain x=6000 y=0 as=@B
 fit
 expect frames.@A.live=false frames.@B.live=false dom.@A.surface=poster dom.@A.poster=doc.@A.poster dom.@B.surface=poster
 shot @A as=poster-not-live
+```
+
+```screens id=val-resize
+add_object title=Responsive files='[{"path":"index.html","content":"<style>body{background:red}@media (min-width:500px){body{background:blue}}</style><script></script>"}]' x=0 y=0 width=300 height=200 as=@A
+add_object title=Far files=fixture:plain x=9000 y=0 as=@B
+fit
+expect frames.@A.live=false dom.@A.surface=poster dom.@A.poster=doc.@A.poster
+mark
+arrange_items items='[{"itemId":"@A","width":600,"height":400}]'
+get_poster itemId=@A
+expect last.images.0.sha256=last.posterHash last.posterHash!=doc.@A.poster last.width=600 last.height=400
+wait dom.@A.surface=poster dom.@A.poster=last.posterHash frames.@A.live=false
+shot @A as=responsive
+expect doc.rev=+1 storage.rev=doc.rev
 ```
 
 ```screens id=val-network
