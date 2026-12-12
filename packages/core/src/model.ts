@@ -120,6 +120,8 @@ export type PagedLayout = "slides" | "a4";
 export type Layout = "canvas" | PagedLayout;
 
 export interface ScreenDoc {
+  /** An exploration is independent. Its original Screen can be archived, deleted, or in another library. */
+  readonly parentScreenId?: ScreenId;
   readonly id: ScreenId;
   /** Set when the Screen is created and never changed: no operation writes it. Absent on a canvas. */
   readonly layout?: PagedLayout;

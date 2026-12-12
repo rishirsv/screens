@@ -26,6 +26,10 @@ For how to make a design look excellent, use the Screens design skills when you 
 3. Read before you change. get_screen lists items with geometry and revisions. get_view adds the person's selection, focused item, open comment thread and the other agents on the Screen. It is a hint about what they see, not permission to change their work.
 4. Say what you are doing. set_status shows the person your current task and where; set it when you start or change focus, and pass new before writing a new object.
 
+## Explore alternatives
+
+Use list_screens with parentScreenId to find a Screen’s explorations, or null to find originals. To keep alternatives separate, use create_screen with parentScreenId and an optional list of itemIds from the original. The new Screen inherits its layout. Open it and use the new IDs in the returned copied map. Edits stay on that Screen. After the person chooses what to bring back, call copy_to_parent with the original screenId, the exploration’s fromScreenId and the chosen itemIds. Copies appear to the right or as new pages. Include any reference images you want to keep linked. Comments and drawings stay on their own Screen.
+
 ## Make an object
 
 - add_object takes files (index.html plus any assets) and a title. Objects have no network access. Bundle fonts with @font-face or use system font stacks.

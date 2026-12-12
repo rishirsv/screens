@@ -302,19 +302,28 @@ const limit = (max: number, dflt: number) => z.number().int().min(1).max(max).op
 const cursor = z.string().optional().describe("next from the previous page");
 
 server.registerTool("list_screens", {
-  description: "List Screens in the local library, newest first, a page at a time: total, screens and next (pass it as cursor for more). Filter by folder (folderId, or null for Screens in no folder), by title text, or list archived ones.",
-  inputSchema: { folderId: z.string().nullable().optional(), query: z.string().optional(), archived: z.boolean().optional(), limit: limit(200, 50), cursor },
+  description: "List Screens in the local library, newest first, a page at a time: total, screens and next (pass it as cursor for more). Filter by parentScreenId for its explorations (null for originals), folderId (null for no folder), title text, or archive status.",
+  inputSchema: { parentScreenId: screenId.nullable().optional(), folderId: z.string().nullable().optional(), query: z.string().optional(), archived: z.boolean().optional(), limit: limit(200, 50), cursor },
 }, async ({ limit: n, cursor: c, ...f }) => {
   const p = page(await (await service()).listScreens(f), n ?? 50, c);
   return text({ total: p.total, screens: p.page, next: p.next });
 });
 
 server.registerTool("create_screen", {
-  description: "Create a Screen. Returns its ID and canvas URL. layout is fixed at creation: canvas (default) is the free canvas; slides is a Presentation of 1920x1080 pages; a4 is a Document of 794x1123 pages.",
-  inputSchema: { title: z.string(), layout: z.enum(["canvas", "slides", "a4"]).optional() },
-}, async ({ title, layout }) => {
-  const s = await service(); const r = await s.createScreen(title, undefined, layout);
+  description: "Create a Screen. For an independent exploration pass parentScreenId and optionally itemIds to copy. It inherits the parent layout. Returns its ID, canvas URL and copied ID map. layout is fixed at creation: canvas (default) is the free canvas; slides is a Presentation of 1920x1080 pages; a4 is a Document of 794x1123 pages.",
+  inputSchema: { title: z.string(), layout: z.enum(["canvas", "slides", "a4"]).optional(), parentScreenId: screenId.optional(), itemIds: z.array(z.string()).min(1).optional() },
+}, async ({ title, ...options }) => {
+  const s = await service(); const r = await s.createScreen(title, options);
   return text({ ...r, url: `${reg!.canvasOrigin}/s/${r.id}` });
+});
+
+server.registerTool("copy_to_parent", {
+  description: "Copy selected items from an exploration (fromScreenId) to its original Screen (screenId) in one edit. Adds new items without replacing originals. Returns copied, a map of source IDs to new IDs.",
+  inputSchema: { screenId, fromScreenId: screenId, itemIds: z.array(z.string()).min(1), opId },
+}, async ({ screenId, fromScreenId, itemIds, opId = newId() }) => {
+  const s = await service();
+  const o = await s.copyToParent(screenId, fromScreenId, itemIds, opId).catch((e: Error) => ({ status: "unknown" as const, message: e.message }));
+  return outcome(o, { opId, screenId });
 });
 
 server.registerTool("get_guide", {
@@ -358,12 +367,12 @@ if (host === "codex" && !browserOnly) {
 });
 
 server.registerTool("get_screen", {
-  description: "Read a Screen: its layout, items with kind, title, geometry, content version and poster hash, plus stroke count and revision. Items come back to front (on a Presentation or Document, in page order), all of them unless you pass limit; then next continues as cursor.",
+  description: "Read a Screen: its parentScreenId if an exploration, layout, items with kind, title, geometry, content version and poster hash, plus stroke count and revision. Items come back to front (on a Presentation or Document, in page order), all of them unless you pass limit; then next continues as cursor.",
   inputSchema: { screenId, limit: limit(500, 500), cursor },
 }, async ({ screenId, limit: n, cursor: c }) => {
   const d = await (await service()).read(screenId);
   const p = page(Object.values(d.items).sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : 1)), n ?? 500, c);
-  return text({ id: d.id, title: d.title, layout: d.layout ?? "canvas", revision: d.revision, strokes: Object.keys(d.strokes).length, threads: Object.keys(d.threads).length, totalItems: p.total, next: p.next,
+  return text({ id: d.id, title: d.title, parentScreenId: d.parentScreenId, layout: d.layout ?? "canvas", revision: d.revision, strokes: Object.keys(d.strokes).length, threads: Object.keys(d.threads).length, totalItems: p.total, next: p.next,
     items: p.page.map((i) => ({ id: i.id, kind: i.kind, title: i.title, x: i.x, y: i.y, width: i.width, height: i.height, z: i.z, revision: i.revision,
       ...(i.kind === "html-snapshot" ? { contentVersion: i.contentVersion, posterHash: currentPosterHash(i, d.layout), entry: i.entry, files: Object.keys(i.assetManifest), sourceReferenceIds: i.sourceReferenceIds } : {}) })) });
 });

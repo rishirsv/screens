@@ -4,6 +4,7 @@ The library holds every Screen, flat folders of Screens, one Media collection of
 
 ## Sub-features
 
+- `lib-exploration`: a selection starts an independent Screen. Only chosen designs return, and retrying after restart makes no extra copies.
 - `lib-folders`: `create_folder` and `move_screens` put a Screen in exactly one folder; `list_folders` and `list_screens folderId=` agree.
 - `lib-archive`: archiving a folder archives its Screens; `restore` brings them back in the folder; only a person can delete permanently.
 - `lib-media`: `add_media` stores an image with metadata, refuses non-images, and `search_media` matches text and `tag:` filters with thumbnails; `update_media` and `get_media` round-trip.
@@ -22,6 +23,29 @@ The library holds every Screen, flat folders of Screens, one Media collection of
 - Agents call `list_screens`, `list_folders`, `create_folder`, `move_screens`, `archive`, `restore`, `add_media`, `search_media`, `get_media` and `update_media`.
 
 ## Driving it with screens-cli
+
+```screens id=lib-exploration
+add_object title=Original files=fixture:plain height=300 width=400 x=0 y=0 as=@A
+!create_screen title=Invalid parentScreenId=@S itemIds=[@A,missing]
+create_screen title=Ideas parentScreenId=@S itemIds=[@A] as=@E
+expect doc.parentScreenId=@S doc.items.size=1 storage.rev=doc.rev
+get_screen
+expect last.parentScreenId=@S last.items.0.title=Original last.items.0.id!=@A
+add_object title=Chosen files=fixture:plain height=300 as=@B
+use @S
+expect doc.items.size=1 doc.rev=1
+!copy_to_parent fromScreenId=@E itemIds=[@B,missing]
+expect doc.items.size=1 doc.rev=1
+copy_to_parent fromScreenId=@E itemIds=[@B] opId=bring-back
+expect doc.items.size=2 doc.rev=2 storage.rev=doc.rev
+service restart
+copy_to_parent fromScreenId=@E itemIds=[@B] opId=bring-back
+get_screen
+expect last.items.0.id=@A last.items.1.title=Chosen last.items.1.x=480 last.items.1.id!=@B doc.rev=2
+mark
+list_screens parentScreenId=@S
+expect last.total=1 last.screens.0.id=@E last.screens.0.parentScreenId=@S service.library.docReads=+0
+```
 
 ```screens id=lib-folders
 create_folder name=Fitness as=@F

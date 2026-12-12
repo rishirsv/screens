@@ -83,8 +83,9 @@ export interface LibraryClient {
 
 export interface Service {
   readonly sessionId: string;
-  listScreens(filter?: { folderId?: FolderId | null; archived?: boolean; query?: string }): Promise<ScreenSummary[]>;
-  createScreen(title: string, folderId?: FolderId, layout?: Layout): Promise<{ id: string; title: string }>;
+  listScreens(filter?: { parentScreenId?: ScreenId | null; folderId?: FolderId | null; archived?: boolean; query?: string }): Promise<ScreenSummary[]>;
+  createScreen(title: string, options?: { folderId?: FolderId; layout?: Layout; parentScreenId?: ScreenId; itemIds?: readonly ItemId[] }): Promise<{ id: string; title: string; parentScreenId?: ScreenId; copied?: Readonly<Record<ItemId, ItemId>> }>;
+  copyToParent(screenId: ScreenId, fromScreenId: ScreenId, itemIds: readonly ItemId[], opId?: string): Promise<Outcome>;
   openLibrary(): Promise<LibraryClient>;
   /** One-shot library operation for agents. */
   runLibrary(op: LibraryOperation, opId?: string): Promise<Outcome>;
@@ -285,7 +286,8 @@ export function connectService(transport: ServiceTransport): Service {
   const service: Service = {
     get sessionId() { return transport.sessionId; },
     listScreens: (f = {}) => request({ t: "list", ...f }),
-    createScreen: (title, folderId, layout) => request({ t: "create", title, ...(folderId ? { folderId } : {}), ...(layout && layout !== "canvas" ? { layout } : {}) }),
+    createScreen: (title, options) => request({ t: "create", title, ...options }),
+    copyToParent: (screenId, fromScreenId, itemIds, opId = newId()) => request({ t: "copyToParent", screenId, fromScreenId, itemIds, opId }),
     openLibrary: () => openLibraryClient(),
     runLibrary: (op, opId = newId()) => request<Outcome>({ t: "libraryOp", opId, op }),
     readLibrary: async () => (await request<LibraryOpenResult>({ t: "openLibrary" })).catalog,

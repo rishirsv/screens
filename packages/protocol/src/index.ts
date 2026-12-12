@@ -16,7 +16,7 @@ export interface SnapshotCheck {
 export type Outcome =
   | { readonly status: "accepted" }
   /** note: another participant is working on an item this op changed, e.g. "Ada is working on Checkout". Presence only. */
-  | { readonly status: "committed"; readonly revision: number; readonly checks?: readonly SnapshotCheck[]; readonly objects?: readonly ObjectDelta[]; readonly note?: string }
+  | { readonly status: "committed"; readonly revision: number; readonly copied?: Readonly<Record<ItemId, ItemId>>; readonly checks?: readonly SnapshotCheck[]; readonly objects?: readonly ObjectDelta[]; readonly note?: string }
   | { readonly status: "failed"; readonly error: OperationError | { readonly code: "storage" | "corrupt"; readonly message: string }
       | { readonly code: "not-loaded"; readonly message: string; readonly checks: readonly SnapshotCheck[] }
       /** The op names content the store does not have: upload it first. */
@@ -35,6 +35,7 @@ export async function contentVersionOf(entry: string, manifest: AssetManifest): 
 
 /** Built from the catalog, never from a document. */
 export interface ScreenSummary {
+  readonly parentScreenId?: ScreenId;
   readonly damaged?: boolean;
   readonly id: ScreenId; readonly title: string; readonly revision: number; readonly createdAt: number; readonly updatedAt: number; readonly itemCount: number;
   readonly folderId: FolderId | null; readonly archived: boolean; readonly lastOpenedAt: number | null;
@@ -138,8 +139,9 @@ export type ClientMessage =
   | { readonly t: "status"; readonly reqId: string; readonly opId: OperationId; readonly identity?: { readonly screenId: ScreenId; readonly request: unknown } }
   | { readonly t: "history"; readonly reqId: string; readonly screenId: ScreenId; readonly direction: "undo" | "redo"; readonly opId: OperationId }
   /** Screens from the catalog. Archived ones only with archived=true. query matches titles. */
-  | { readonly t: "list"; readonly reqId: string; readonly folderId?: FolderId | null; readonly archived?: boolean; readonly query?: string }
-  | { readonly t: "create"; readonly reqId: string; readonly title: string; readonly folderId?: FolderId; readonly layout?: Layout }
+  | { readonly t: "list"; readonly reqId: string; readonly parentScreenId?: ScreenId | null; readonly folderId?: FolderId | null; readonly archived?: boolean; readonly query?: string }
+  | { readonly t: "create"; readonly reqId: string; readonly title: string; readonly folderId?: FolderId; readonly layout?: Layout; readonly parentScreenId?: ScreenId; readonly itemIds?: readonly ItemId[] }
+  | { readonly t: "copyToParent"; readonly reqId: string; readonly screenId: ScreenId; readonly fromScreenId: ScreenId; readonly itemIds: readonly ItemId[]; readonly opId: OperationId }
   /** Subscribes this connection to catalog changes and returns the catalog. */
   | { readonly t: "openLibrary"; readonly reqId: string }
   | { readonly t: "libraryOp"; readonly reqId: string; readonly opId: OperationId; readonly op: LibraryOperation }
