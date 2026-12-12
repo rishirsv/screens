@@ -9,8 +9,8 @@ import { PAGE_SIZE, byStack, isPagedLayout, pageOrder, pageRect } from "./pages.
 import { PieceError, applyEdits, checkClassOf, isTextMedia, pieceTree, restoreSteps, row, stamp, type ObjectDelta, type EditInput, type Files, type PieceNode, type PieceStep } from "./pieces.ts";
 
 /** x and y may be omitted: the item is then placed 80 units right of everything, top-aligned. */
-/** posterHash is never client input: the service supplies it through Context.posters. */
-type ItemFields<T> = Omit<T, "revision" | "z" | "x" | "y" | "posterHash"> & { readonly z?: number; readonly x?: number; readonly y?: number };
+/** Only the service supplies poster metadata, through Context.posters. */
+type ItemFields<T> = Omit<T, "revision" | "z" | "x" | "y" | "posterHash" | "posterSize"> & { readonly z?: number; readonly x?: number; readonly y?: number };
 export type NewItem = ItemFields<HtmlSnapshotItem> | ItemFields<ReferenceImageItem>;
 export interface NewStroke { readonly id: StrokeId; readonly anchor: StrokeAnchor; readonly points: readonly StrokePoint[]; readonly color: string; readonly size: number }
 /** Author and time come from the Context, never from the client. */
@@ -134,11 +134,17 @@ export type Transition =
 /** Object content a transition wrote itself (piece edits, stamping, undo). inert content needs no load check before commit. */
 export interface ObjectContent extends SnapshotContent { readonly inert: boolean }
 
+export type StoredPoster = Pick<HtmlSnapshotItem, "posterHash" | "posterSize">;
+
+function posterFields(poster?: StoredPoster) {
+  return { posterHash: poster?.posterHash ?? null, posterSize: poster?.posterSize ?? null };
+}
+
 export interface Context {
   readonly now: number;
   readonly author: Author;
   /** itemId → the poster the service rendered for that item's final content in this operation. Missing means no poster. */
-  readonly posters: ReadonlyMap<string, string>;
+  readonly posters: ReadonlyMap<string, StoredPoster>;
   /** Content hash → text, for every text file of the objects an operation reads (see sourcesNeeded). */
   readonly sources?: ReadonlyMap<string, string>;
   /** SHA-256 of the UTF-8 text, lower-case hex: the content store's hash. */
@@ -307,7 +313,7 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
         for (const ref of it.sourceReferenceIds) if (d.items[ref]?.kind !== "reference-image") fail("invalid", `source reference ${ref} is not a reference image`);
       } else if (it.kind !== "reference-image") fail("invalid", `unknown item kind`);
       const z = it.z ?? Math.max(0, ...Object.values(d.items).map((i) => i.z)) + 1;
-      let item = (it.kind === "html-snapshot" ? { ...it, x, y, width, height, z, posterHash: ctx.posters.get(it.id) ?? null, revision: d.revision } : { ...it, x, y, width, height, z, revision: d.revision }) as CanvasItem;
+      let item = (it.kind === "html-snapshot" ? { ...it, x, y, width, height, z, ...posterFields(ctx.posters.get(it.id)), revision: d.revision } : { ...it, x, y, width, height, z, revision: d.revision }) as CanvasItem;
       if (item.kind === "html-snapshot") item = stamped(d, item, ctx);
       d.items[it.id] = item;
       d.entries.push({ kind: "item", id: it.id, before: null, after: item });
@@ -318,8 +324,8 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       if (cur.kind !== "html-snapshot") return fail("invalid", `${op.itemId} is not an object`);
       checkRevision(cur.revision, op.expectedRevision, op.itemId);
       checkManifest(op.entry, op.assetManifest);
-      const s = stamped(d, { ...cur, entry: op.entry, contentVersion: op.contentVersion, assetManifest: op.assetManifest, posterHash: ctx.posters.get(op.itemId) ?? null }, ctx);
-      touchItem(d, cur, { entry: s.entry, contentVersion: s.contentVersion, assetManifest: s.assetManifest, posterHash: s.posterHash });
+      const s = stamped(d, { ...cur, entry: op.entry, contentVersion: op.contentVersion, assetManifest: op.assetManifest, ...posterFields(ctx.posters.get(op.itemId)) }, ctx);
+      touchItem(d, cur, { entry: s.entry, contentVersion: s.contentVersion, assetManifest: s.assetManifest, posterHash: s.posterHash, posterSize: s.posterSize });
       return;
     }
     case "editObject": {
@@ -692,7 +698,7 @@ function writeObject(d: Draft, cur: HtmlSnapshotItem, files: Files, ctx: Context
   }
   const contentVersion = objectVersion(cur.entry, manifest, digest);
   const live = d.items[cur.id] as HtmlSnapshotItem;
-  const next: HtmlSnapshotItem = { ...live, assetManifest: manifest, contentVersion, posterHash: ctx.posters.get(cur.id) ?? null, revision: d.revision };
+  const next: HtmlSnapshotItem = { ...live, assetManifest: manifest, contentVersion, ...posterFields(ctx.posters.get(cur.id)), revision: d.revision };
   d.items[cur.id] = next;
   d.texts.set(cur.id, new Map(files.texts));
   const entryText = files.texts.get(cur.entry)!;
@@ -715,7 +721,7 @@ function stamped(d: Draft, it: HtmlSnapshotItem, ctx: Context): HtmlSnapshotItem
   const contentVersion = manifest === it.assetManifest ? it.contentVersion : objectVersion(it.entry, manifest, ctx.digest);
   d.deltas.push({ itemId: it.id, contentVersion, resolved: [], changed: rowsOf(tree, null), removed: [], renumbered: s.renumbered, inert: true });
   // The poster was rendered from the unstamped page: when stamping changed it, the service renders the stamped one on demand.
-  return { ...it, assetManifest: manifest, contentVersion, posterHash: manifest === it.assetManifest ? it.posterHash : null };
+  return manifest === it.assetManifest ? it : { ...it, assetManifest: manifest, contentVersion, ...posterFields() };
 }
 
 /** A pure stamp has no steps; undoing it is a no-op, which a pieces entry with no steps expresses. */
@@ -801,6 +807,7 @@ export function checkScreen(raw: unknown): { readonly ok: true; readonly doc: Sc
         checkManifest(it.entry, record(it.assetManifest, `item ${key} manifest`) as AssetManifest, true);
         for (const a of Object.values(it.assetManifest)) if (!CONTENT_HASH.test(a?.hash) || typeof a.mediaType !== "string") fail("invalid", `item ${key} has a bad manifest entry`);
         if (it.posterHash !== null && !CONTENT_HASH.test(it.posterHash)) fail("invalid", `item ${key} has a bad poster`);
+        if (it.posterSize != null) checkGeometry(0, 0, it.posterSize.width, it.posterSize.height);
         if (!Array.isArray(it.sourceReferenceIds)) fail("invalid", `item ${key} has bad source references`);
         // A link may dangle: documents written before deletes cleared links keep them, and import must not refuse its own export.
         for (const ref of it.sourceReferenceIds) {

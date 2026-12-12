@@ -44,7 +44,16 @@ export interface HtmlSnapshotItem extends ItemBase {
   readonly assetManifest: AssetManifest;
   /** Set only by the service, from the poster it rendered while test-loading this content. */
   readonly posterHash: string | null;
+  /** Logical viewport when rendered. Older snapshots may not record it. */
+  readonly posterSize?: { readonly width: number; readonly height: number } | null;
   readonly sourceReferenceIds: readonly ItemId[];
+}
+
+/** Keep the original poster across resizes, but only display it at its original viewport. */
+export function currentPosterHash(it: HtmlSnapshotItem, layout: Layout = "canvas"): string | null {
+  // Older pages have a known viewport because their layout fixes the size.
+  if (!it.posterSize) return layout === "canvas" ? null : it.posterHash;
+  return it.posterSize.width === it.width && it.posterSize.height === it.height ? it.posterHash : null;
 }
 
 export type CanvasItem = ReferenceImageItem | HtmlSnapshotItem;

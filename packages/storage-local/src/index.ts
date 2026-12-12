@@ -104,7 +104,8 @@ export function openLibrary(root: string, hooks: StorageHooks = {}): Library {
       throw Object.assign(new Error("This Screen is damaged and could not be opened. Its files have been kept. Other Screens are available in the Library."), { code: "corrupt" });
     }
   };
-  const stampOf = (id: ScreenId): string | null => { try { const st = fs.statSync(docPath(id)); return `${st.mtimeMs}:${st.size}`; } catch { return null; } };
+  // Recompute older cover facts once. A stored poster may belong to an earlier viewport.
+  const stampOf = (id: ScreenId): string | null => { try { const st = fs.statSync(docPath(id)); return `2:${st.mtimeMs}:${st.size}`; } catch { return null; } };
   const ids = () => fs.readdirSync(screens).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).filter((id) => ID.test(id));
 
   // Load the catalog and reconcile it with the documents on disk by file stamp.
@@ -115,9 +116,7 @@ export function openLibrary(root: string, hooks: StorageHooks = {}): Library {
     const present = new Set(ids());
     for (const id of present) {
       const st = stampOf(id);
-      // Facts with items but nothing to show predate the poster fallback for unchecked objects: derive them again.
-      const f = cat.screens[id]?.facts, stale = !!f && f.cover === null && f.itemCount > 0 && !f.coverObject?.width;
-      if (st && st === store.stamp(id) && cat.screens[id] && !stale) continue;
+      if (st && st === store.stamp(id) && cat.screens[id]) continue;
       let doc: ScreenDoc | null = null;
       try { doc = readFile(id); } catch {
         if (!cat.screens[id]) {

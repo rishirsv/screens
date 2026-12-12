@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { currentPosterHash } from "@screens/core";
 import type { ScreenClient } from "@screens/client";
 import { inlineBundle, HOST_CSP } from "@screens/frames/inline";
 import { appImageCache, appSrcdocCache, imageDataUrl } from "./content.tsx";
@@ -377,7 +378,9 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
   const [renderedPoster, setRenderedPoster] = useState<{ key: string; hash: string } | null>(null);
   const [loadedPoster, setLoadedPoster] = useState<{ src: string; width: number; height: number } | null>(null);
   const saved = savedItem?.kind === "html-snapshot" && savedItem.contentVersion === item.contentVersion ? savedItem : null;
-  const posterKey = saved ? `${saved.contentVersion}:${saved.width}x${saved.height}` : null;
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const size = saved ? `${saved.width}x${saved.height}` : null;
+  const posterKey = saved ? `${saved.contentVersion}:${size}` : null;
   const sizedHash = renderedPoster?.key === posterKey ? renderedPoster.hash : null;
   const imageHash = item.kind === "reference-image" ? item.assetHash : sizedHash ?? item.posterHash;
   const cachedContentUrl = bridge && imageHash && !(item.kind === "reference-image" && item.sync !== "committed") ? appImageCache.get(imageHash) : null;
@@ -387,19 +390,26 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
   // Allow for rounding to a whole image pixel when comparing a reduced poster with its frame.
   const posterLoaded = loadedPoster !== null && loadedPoster.src === posterSrc;
   const posterFits = posterLoaded && Math.abs(loadedPoster.width * item.height - loadedPoster.height * item.width) <= Math.max(item.width, item.height);
-  // A stored poster can predate a resize. Prepare a matching picture once the board is live, outside the gesture.
-  const needsSizedPoster = live && !page && item.posterHash !== null && posterLoaded && !posterFits &&
-    saved?.width === item.width && saved.height === item.height;
+  // The stored image remains a fallback. Request only the committed viewport, once the frame is visible.
+  const atSavedSize = saved?.width === item.width && saved.height === item.height;
+  const stale = !!saved?.posterHash && !page && !currentPosterHash(saved) && !sizedHash;
   useEffect(() => {
-    if (!posterKey || !item.contentVersion || sizedHash || !(needsSizedPoster || (bridge && !item.posterHash))) return;
+    if (!posterKey || !item.contentVersion || !size || !atSavedSize || sizedHash || !(stale || (bridge && !item.posterHash))) return;
     let active = true;
-    const start = opening?.now();
-    rt.client.poster(item.id, item.contentVersion, needsSizedPoster).then((p) => {
-      opening?.duration("poster.answer", start, { itemId: item.id, hash: p.hash });
-      if (active && p.hash) setRenderedPoster({ key: posterKey, hash: p.hash });
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [bridge, item.id, item.posterHash, item.contentVersion, posterKey, sizedHash, needsSizedPoster, rt]);
+    const version = item.contentVersion;
+    const request = () => {
+      const start = opening?.now();
+      rt.client.poster(item.id, version, size).then((p) => {
+        opening?.duration("poster.answer", start, { itemId: item.id, hash: p.hash });
+        if (active && p.hash) setRenderedPoster({ key: posterKey, hash: p.hash });
+      }).catch(() => {});
+    };
+    const observer = stale ? new IntersectionObserver(([entry], obs) => {
+      if (entry?.isIntersecting && active) { obs.disconnect(); request(); }
+    }) : null;
+    if (observer) observer.observe(surfaceRef.current!); else request();
+    return () => { active = false; observer?.disconnect(); };
+  }, [bridge, item.id, item.posterHash, item.contentVersion, posterKey, size, sizedHash, stale, atSavedSize, rt]);
   useEffect(() => {
     if (!bridge || !imageHash || (item.kind === "reference-image" && item.sync !== "committed")) { setContent(null); return; }
     if (cachedContentUrl !== null) return;
@@ -456,8 +466,8 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
       {...(h.srcDoc !== undefined ? { sandbox: "allow-scripts", srcDoc: h.srcDoc } : { src: h.src })}
       style={{ opacity: !top || load === "ready" ? 1 : 0, pointerEvents: top && p.input === "page" ? "auto" : "none", transition: swapping ? "none" : undefined }} />;
     const shown = load === "ready" || old !== null;
-    const zoomPoster = current !== null && posterFits && p.input === "shield" && !p.focused && !page;
-    const poster = posterSrc ? <img key={posterSrc} src={posterSrc} alt="" draggable={false} data-zoom-poster={zoomPoster ? "" : undefined} style={{ opacity: shown ? 0 : 1 }}
+    const zoomPoster = current !== null && posterFits && atSavedSize && !stale && p.input === "shield" && !p.focused && !page;
+    const poster = posterSrc ? <img key={posterSrc} src={posterSrc} alt="" draggable={false} data-zoom-poster={zoomPoster ? "" : undefined} style={{ opacity: shown ? 0 : 1, objectFit: "contain" }}
       onLoad={(e) => {
         opening?.mark("poster.loaded", { itemId: item.id });
         setLoadedPoster({ src: posterSrc, width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight });
@@ -483,7 +493,7 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
       {p.showActions && !p.focused && item.kind === "html-snapshot" && (
         <div className="frame-actions"><button className="frame-action" aria-label={`Focus ${item.title}`} onClick={() => rt.dispatch({ type: "command", command: { kind: "focus", itemId: item.id } })}><Icon name="focus" /></button></div>
       )}
-      <div className="frame-surface" title={page ? item.title : undefined} style={p.focused ? { boxShadow: "none" } : undefined}>
+      <div className="frame-surface" ref={surfaceRef} title={page ? item.title : undefined} style={p.focused ? { boxShadow: "none" } : undefined}>
         {surface}
         {p.input === "shield" && <div className="frame-shield" data-hit={`item:${item.id}:surface`} />}
       </div>

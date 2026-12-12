@@ -54,7 +54,7 @@ export function useContentUrl(hash: string | null | undefined, browserUrl?: stri
   const [url, setUrl] = useState<string | undefined>(() => (appService && hash ? appImageCache.get(hash) ?? undefined : undefined));
   useEffect(() => {
     // A poster rendered on demand has no hash yet: ask the service for it through the relay, then read its bytes.
-    const onDemand = hash ? null : browserUrl?.match(/^\/poster\/([^/]+)\/([^/]+)\/([^/?]+)/);
+    const onDemand = hash ? null : browserUrl?.match(/^\/poster\/([^/]+)\/([^/]+)\/([^/?]+)\?s=(.+)$/);
     if (!appService || (!hash && !onDemand)) { setUrl(undefined); return; }
     if (hash) {
       const hit = appImageCache.get(hash);
@@ -62,7 +62,7 @@ export function useContentUrl(hash: string | null | undefined, browserUrl?: stri
     }
     let active = true;
     const svc = appService;
-    (hash ? Promise.resolve(hash) : svc.poster(onDemand![1]!, onDemand![2]!, undefined, onDemand![3]!).then((p) => p.hash))
+    (hash ? Promise.resolve(hash) : svc.poster(onDemand![1]!, onDemand![2]!, undefined, onDemand![3]!, onDemand![4]!).then((p) => p.hash))
       .then((h) => (h ? appImageCache.load(h, async () => imageDataUrl(await svc.readContent(h))) : null))
       .then((dataUrl) => { if (active && dataUrl) setUrl(dataUrl); }).catch(() => {});
     return () => { active = false; };

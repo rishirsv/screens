@@ -1,18 +1,19 @@
 // Reading the library: sidebar views, sorting, media search and "Used in". Pure; the service, MCP and the canvas
 // all call these, so they agree on what is archived, what matches and in what order.
 
-import type { ItemId, PagedLayout, ScreenId } from "./model.ts";
+import type { PagedLayout, ScreenId } from "./model.ts";
 import { PAGED_LAYOUTS } from "./pages.ts";
-import { isScreenArchived, type FolderEntry, type FolderId, type LibraryCatalog, type MediaEntry, type MediaId, type ScreenEntry } from "./library.ts";
+import { isScreenArchived, type FolderEntry, type FolderId, type LibraryCatalog, type MediaEntry, type MediaId, type ScreenEntry, type ScreenFacts } from "./library.ts";
 
 export type ScreenSort = "last-opened" | "created" | "name";
 export type MediaSort = "added" | "name";
 /** layout: the live Presentations (slides) or Documents (a4). */
 export type Scope = { readonly kind: "all" } | { readonly kind: "folder"; readonly id: FolderId } | { readonly kind: "layout"; readonly layout: PagedLayout } | { readonly kind: "media" } | { readonly kind: "archive" };
 
+export type ScreenCover = Pick<ScreenFacts, "cover" | "coverObject" | "layout"> & { readonly id: ScreenId };
 export type Tile =
-  | { readonly kind: "folder"; readonly id: FolderId; readonly name: string; readonly count: number; readonly covers: readonly string[] }
-  | { readonly kind: "screen"; readonly damaged?: boolean; readonly id: ScreenId; readonly title: string; readonly cover: string | null; readonly coverObject?: { readonly itemId: ItemId; readonly contentVersion: string; readonly width: number; readonly height: number }; readonly layout?: PagedLayout; readonly itemCount: number; readonly openedAt: number | null; readonly folderId: FolderId | null }
+  | { readonly kind: "folder"; readonly id: FolderId; readonly name: string; readonly count: number; readonly covers: readonly ScreenCover[] }
+  | (ScreenCover & { readonly kind: "screen"; readonly damaged?: boolean; readonly title: string; readonly itemCount: number; readonly openedAt: number | null; readonly folderId: FolderId | null })
   | { readonly kind: "media"; readonly id: MediaId; readonly title: string; readonly assetHash: string; readonly width: number; readonly height: number; readonly tags: readonly string[] };
 
 export interface SidebarCounts { readonly all: number; readonly media: number; readonly archive: number; readonly folders: Readonly<Record<FolderId, number>>; readonly layouts: Readonly<Record<PagedLayout, number>> }
@@ -91,8 +92,9 @@ export function suggestTokens(cat: LibraryCatalog, prefix: string, limit = 6): r
 
 // ── Views ──
 
-const screenTile = (s: ScreenEntry): Tile => ({ kind: "screen", damaged: s.damaged, id: s.id, title: s.facts.title, cover: s.facts.cover, ...(s.facts.coverObject ? { coverObject: s.facts.coverObject } : {}),
-  ...(s.facts.layout ? { layout: s.facts.layout } : {}), itemCount: s.facts.itemCount, openedAt: s.lastOpenedAt, folderId: s.folderId });
+const screenCover = (s: ScreenEntry): ScreenCover => ({ id: s.id, cover: s.facts.cover, coverObject: s.facts.coverObject, layout: s.facts.layout });
+const screenTile = (s: ScreenEntry): Tile => ({ kind: "screen", damaged: s.damaged, title: s.facts.title, ...screenCover(s),
+  itemCount: s.facts.itemCount, openedAt: s.lastOpenedAt, folderId: s.folderId });
 const cmpId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 function sortScreens(list: ScreenEntry[], sort: ScreenSort): ScreenEntry[] {
@@ -113,7 +115,7 @@ function byFolder(list: readonly ScreenEntry[]): Map<FolderId, ScreenEntry[]> {
   return out;
 }
 const folderTile = (f: FolderEntry, inside: readonly ScreenEntry[]): Tile =>
-  ({ kind: "folder", id: f.id, name: f.name, count: inside.length, covers: inside.flatMap((s) => (s.facts.cover ? [s.facts.cover] : [])).slice(0, 4) });
+  ({ kind: "folder", id: f.id, name: f.name, count: inside.length, covers: inside.filter((s) => s.facts.cover || s.facts.coverObject).slice(0, 4).map(screenCover) });
 
 const matches = (title: string, text: string) => !text || title.toLowerCase().includes(text.toLowerCase());
 

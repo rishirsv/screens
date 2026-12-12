@@ -40,7 +40,7 @@ export interface OperationHandle { readonly id: string; settled(): Promise<Outco
 export interface ScreenClient {
   readonly transportKind: "websocket" | "app";
   readContent(hash: string): Promise<Uint8Array>;
-  poster(itemId: string, contentVersion?: string, atCurrentSize?: boolean): Promise<PosterAnswer>;
+  poster(itemId: string, contentVersion?: string, size?: string): Promise<PosterAnswer>;
   readonly screenId: ScreenId;
   get(): ScreenState;
   subscribe(cb: () => void): () => void;
@@ -102,7 +102,7 @@ export interface Service {
   contentSizes(hashes: readonly string[]): Promise<Readonly<Record<string, number>>>;
   readContent(hash: string): Promise<Uint8Array>;
   /** An object's picture for its current content (rendered if needed), optionally cropped to pieces. */
-  poster(screenId: ScreenId, itemId: string, pieces?: readonly string[], contentVersion?: string): Promise<PosterAnswer>;
+  poster(screenId: ScreenId, itemId: string, pieces?: readonly string[], contentVersion?: string, size?: string): Promise<PosterAnswer>;
   /** An overview of the Screen, or of rect in world units, composed from stored pictures. */
   montage(screenId: ScreenId, o?: { readonly rect?: Rect; readonly maxSize?: number; readonly labels?: boolean }): Promise<MontageAnswer>;
   readContext(screenId: ScreenId, lane?: string, app?: boolean): Promise<{ view: (ViewContext & { sessionId: string }) | null; open: boolean; others: readonly OtherParticipant[] }>;
@@ -319,7 +319,7 @@ export function connectService(transport: ServiceTransport): Service {
     contentSizes: (hashes) => request({ t: "contentSizes", hashes }),
     readContent,
     montage: (screenId, o = {}) => request<MontageAnswer>({ t: "montage", screenId, ...o }),
-    poster: (screenId, itemId, pieces, contentVersion) => request<PosterAnswer>({ t: "poster", screenId, itemId, ...(pieces?.length ? { pieces } : {}), ...(contentVersion ? { contentVersion } : {}) }),
+    poster: (screenId, itemId, pieces, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, size, ...(pieces?.length ? { pieces } : {}), ...(contentVersion ? { contentVersion } : {}) }),
     readContext: (screenId, lane, app) => request({ t: "readContext", screenId, ...(lane ? { lane } : {}), ...(app !== undefined ? { app } : {}) }),
     views: () => request({ t: "views" }),
     viewCommand: (screenId, command, app) => request({ t: "viewCommand", screenId, command, app }),
@@ -453,7 +453,7 @@ export function connectService(transport: ServiceTransport): Service {
 
     return {
       screenId, transportKind: transport.kind, readContent: service.readContent,
-      poster: (itemId, contentVersion, atCurrentSize) => request<PosterAnswer>({ t: "poster", screenId, itemId, contentVersion, atCurrentSize }),
+      poster: (itemId, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, contentVersion, size }),
       get: () => state,
       subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },
       submit: (op, files) => submitWith(newId(), op, files),
