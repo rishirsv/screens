@@ -313,9 +313,8 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
         for (const ref of it.sourceReferenceIds) if (d.items[ref]?.kind !== "reference-image") fail("invalid", `source reference ${ref} is not a reference image`);
       } else if (it.kind !== "reference-image") fail("invalid", `unknown item kind`);
       const z = it.z ?? Math.max(0, ...Object.values(d.items).map((i) => i.z)) + 1;
-      const item = it.kind === "html-snapshot"
-        ? stamped(d, { ...it, x, y, width, height, z, ...posterFields(ctx.posters.get(it.id)), revision: d.revision }, ctx)
-        : { ...it, x, y, width, height, z, revision: d.revision };
+      let item = (it.kind === "html-snapshot" ? { ...it, x, y, width, height, z, ...posterFields(ctx.posters.get(it.id)), revision: d.revision } : { ...it, x, y, width, height, z, revision: d.revision }) as CanvasItem;
+      if (item.kind === "html-snapshot") item = stamped(d, item, ctx);
       d.items[it.id] = item;
       d.entries.push({ kind: "item", id: it.id, before: null, after: item });
       return;
