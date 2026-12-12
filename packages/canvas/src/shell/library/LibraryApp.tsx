@@ -2,9 +2,9 @@
 // with its minimized sidebar and Media drawer. One LibraryClient serves every view, so switching views reads no document.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { PAGE_SIZE, libraryView, parseQuery, searchMedia, sidebarCounts, suggestTokens, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaEntry, type PagedLayout, type MediaSort, type ScreenSort, type Tile } from "@screens/core";
+import { PAGE_SIZE, isScreenArchived, libraryView, parseQuery, searchMedia, sidebarCounts, suggestTokens, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaEntry, type PagedLayout, type MediaSort, type ScreenSort, type Tile } from "@screens/core";
 import type { LibraryClient, ScreenClient, Service } from "@screens/client";
-import type { DroppedImage } from "../../engine/index.ts";
+import { selectedIds, type DroppedImage } from "../../engine/index.ts";
 import type { CanvasRuntime } from "../runtime.ts";
 import { ScreenCanvas } from "../ScreenCanvas.tsx";
 import { Icon } from "../icons.tsx";
@@ -27,7 +27,7 @@ const pageAspect = (l: PagedLayout) => PAGE_SIZE[l].height / PAGE_SIZE[l].width;
 interface ViewMemory { sel: GridSel; scroll: number; search: string }
 interface Toast { id: number; text: string; undo: boolean; error?: boolean }
 interface Menu { x: number; y: number; items: readonly MenuItem[] }
-type MenuItem = { label: string; ariaLabel?: string; kbd?: string; danger?: boolean; checked?: boolean; run: () => void } | { sep: true } | { heading: string };
+type MenuItem = { label: string; ariaLabel?: string; disabled?: boolean; kbd?: string; danger?: boolean; checked?: boolean; run: () => void } | { sep: true } | { heading: string };
 
 /** Per-view state for this tab: selection, scroll and search come back when you return (LR-26). */
 const memory = new Map<string, ViewMemory>();
@@ -138,6 +138,55 @@ const refsOf = (cat: LibraryCatalog, ids: readonly string[]): LibraryRef[] =>
   ids.map((id) => ({ kind: cat.folders[id] ? "folder" : cat.media[id] ? "media" : "screen", id }) as LibraryRef);
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+/** The same menu opens from a Library tile or the current Screen. Read the selection only when opened. */
+function explorations(ctx: Ctx, id: string, selection?: readonly string[]): MenuItem[] {
+  const { cat, svc, toast } = ctx;
+  const screen = cat.screens[id]!;
+  const parent = screen.facts.parentScreenId && cat.screens[screen.facts.parentScreenId];
+  const children = Object.values(cat.screens).filter(s => s.facts.parentScreenId === id && !isScreenArchived(cat, s.id));
+  const open = (id: string) => navigate({ kind: "screen", id });
+  const create = async (itemIds?: readonly string[]) => {
+    const titles = new Set(children.map(s => s.facts.title));
+    let n = 1;
+    while (titles.has(`Exploration ${n}`)) n++;
+    try { open((await svc.createScreen(`Exploration ${n}`, { parentScreenId: id, itemIds })).id); }
+    catch (e) { toast((e as Error).message, false, true); }
+  };
+  const items: MenuItem[] = [];
+  if (parent && !parent.damaged && !isScreenArchived(cat, parent.id)) {
+    items.push({ label: `Open original · ${parent.facts.title}`, run: () => open(parent.id) });
+    if (selection) items.push({ label: `Copy selection to ${parent.facts.title}`, disabled: !selection.length, run: async () => {
+      try {
+        const o = await svc.copyToParent(parent.id, id, selection);
+        if (o.status !== "committed") return toast(o.status === "failed" ? o.error.message : "Couldn’t confirm the copy", false, true);
+        open(parent.id);
+        toast(`Copied ${count(selection.length, "item")} to ${parent.facts.title}`);
+      } catch (e) { toast((e as Error).message, false, true); }
+    } });
+    items.push({ sep: true });
+  }
+  if (selection?.length) items.push({ label: "Explore selection", run: () => create(selection) });
+  items.push({ label: selection?.length ? "New blank exploration" : "New exploration", run: () => create() });
+  if (children.length) {
+    items.push({ sep: true }, { heading: "Explorations" });
+    for (const child of children) items.push({ label: child.facts.title, disabled: child.damaged, run: () => open(child.id) });
+  }
+  return items;
+}
+
+function ExplorationMenu({ ctx, id, runtime }: { ctx: Ctx; id: string; runtime?: React.RefObject<CanvasRuntime | null> }) {
+  const screen = ctx.cat.screens[id];
+  if (!screen || screen.damaged || isScreenArchived(ctx.cat, id)) return null;
+  const label = runtime && screen.facts.parentScreenId ? "Exploration" : "Explorations";
+  return <button className="button small screens-explore" aria-label={label} title={label} aria-haspopup="menu" onClick={(e) => {
+    const rt = runtime?.current;
+    if (rt?.client.get().pending.size) return ctx.toast("Finish saving changes first");
+    const selection = !rt ? undefined : rt.view.focus.mode === "focused" ? [rt.view.focus.itemId] : selectedIds(rt.view);
+    const rect = e.currentTarget.getBoundingClientRect();
+    ctx.setMenu({ x: rect.left, y: rect.bottom + 4, items: explorations(ctx, id, selection) });
+  }}><Icon name="explore" /><span>{label}</span><Icon name="chevron-down" /></button>;
+}
+
 // ── Sidebar ──
 
 function Sidebar({ ctx, route, floating, onClose }: { ctx: Ctx; route: Route; floating: boolean; onClose: () => void }) {
@@ -244,6 +293,14 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
   const row = layoutRow(route.kind);
   const scope = route.kind === "folder" ? { kind: "folder" as const, id: route.id } : row ? { kind: "layout" as const, layout: row.layout } : { kind: route.kind as "all" | "media" | "archive" };
   const tiles = useMemo(() => libraryView(cat, { scope, sort, text: search }), [cat, sort, search, key]);
+  const explorationCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!media) for (const s of Object.values(cat.screens)) {
+      const parent = s.facts.parentScreenId;
+      if (parent && !isScreenArchived(cat, s.id)) counts.set(parent, (counts.get(parent) ?? 0) + 1);
+    }
+    return counts;
+  }, [cat, media]);
   // The focused view browses the same results the grid shows, in the same order.
   const mediaList = useMemo(() => (media ? tiles.flatMap((t) => (cat.media[t.id] ? [cat.media[t.id]!] : [])) : []), [tiles, media]);
 
@@ -330,6 +387,7 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
       items.push({ label: "Open", kbd: "Space", run: () => open(t, i) });
       if (s.length === 1) items.push({ label: "Rename", kbd: "↵", run: () => setRenaming(t.id) });
       if (t.kind === "screen") {
+        if (s.length === 1 && !t.damaged) items.push({ sep: true }, ...explorations(ctx, t.id));
         const others = Object.values(cat.folders).filter((f) => f.archivedAt === null).sort((a, b) => a.name.localeCompare(b.name));
         items.push({ sep: true }, { heading: "Move to" });
         if (t.folderId) items.push({ label: "No folder", run: () => run({ type: "moveScreens", screenIds: s, folderId: null }, `Took ${count(s.length, "Screen")} out of the folder`) });
@@ -372,8 +430,16 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
   const resultFolder = (t: Tile) => route.kind === "all" && search.trim() && t.kind === "screen" && t.folderId
     ? cat.folders[t.folderId]?.name : undefined;
 
+  const relation = (t: Tile) => {
+    if (t.kind !== "screen") return;
+    const parent = cat.screens[t.id]!.facts.parentScreenId;
+    if (parent) return cat.screens[parent] ? `Exploration of ${cat.screens[parent]!.facts.title}` : "Exploration";
+    const n = explorationCounts.get(t.id);
+    return n ? count(n, "exploration") : undefined;
+  };
+
   const render = (t: Tile, c: { selected: boolean; focused: boolean }) => (
-    <TileView t={t} ctx={ctx} folderName={resultFolder(t)} archived={route.kind === "archive"} renaming={renaming === t.id} renameDraft={renameDraft} onRenameCancel={() => { setRenaming(null); setRenameDraft(null); }} fresh={fresh.has(t.id)} onRename={(v) => rename(t, v)} selected={c.selected} />
+    <TileView t={t} ctx={ctx} subtitle={[relation(t), resultFolder(t)].filter(Boolean).join(" · ") || undefined} archived={route.kind === "archive"} renaming={renaming === t.id} renameDraft={renameDraft} onRenameCancel={() => { setRenaming(null); setRenameDraft(null); }} fresh={fresh.has(t.id)} onRename={(v) => rename(t, v)} selected={c.selected} />
   );
 
   return (
@@ -384,6 +450,7 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
         <div className="screens-row screens-selbar">
           {chosen.length > 0 && !renaming && <>
             <span className="screens-muted">{chosen.length} selected</span>
+            {archiving && chosen.length === 1 && <ExplorationMenu ctx={ctx} id={chosen[0]!} />}
             {archiving ? <button className="button small" onClick={() => archive(chosen)}>Archive</button>
               : <><button className="button small" onClick={() => restore(chosen)}>Restore</button><button className="button small screens-danger" onClick={() => purge(chosen)}>Delete</button></>}
           </>}
@@ -439,10 +506,10 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
 }
 const state = (lib: LibraryClient) => lib.get();
 
-function TileView({ t, ctx, folderName, archived, renaming, renameDraft, fresh, onRename, onRenameCancel, selected }: { t: Tile; ctx: Ctx; folderName?: string; archived: boolean; renaming: boolean; renameDraft: string | null; fresh: boolean; onRename: (v: string) => void; onRenameCancel: () => void; selected: boolean }) {
+function TileView({ t, ctx, subtitle, archived, renaming, renameDraft, fresh, onRename, onRenameCancel, selected }: { t: Tile; ctx: Ctx; subtitle?: string; archived: boolean; renaming: boolean; renameDraft: string | null; fresh: boolean; onRename: (v: string) => void; onRenameCancel: () => void; selected: boolean }) {
   const name = t.kind === "folder" ? t.name : t.title;
   const meta = t.kind === "folder" ? count(t.count, "Screen") : t.kind === "screen"
-    ? t.damaged ? [folderName, "Damaged"].filter(Boolean).join(" · ") : folderName ?? (archived ? "Screen" : ago(t.openedAt))
+    ? t.damaged ? [subtitle, "Damaged"].filter(Boolean).join(" · ") : subtitle ?? (archived ? "Screen" : ago(t.openedAt))
     : "Media";
   // Screens accept media; folders accept Screens.
   const target = archived ? undefined : t.kind === "screen"
@@ -461,7 +528,7 @@ function TileView({ t, ctx, folderName, archived, renaming, renameDraft, fresh, 
       {t.kind !== "media" || archived ? (
         <div className={`screens-tile-label${renaming ? " renaming" : ""}`}>
           {renaming ? <RenameInput initial={renameDraft ?? name} onDone={onRename} onCancel={onRenameCancel} /> : <div className="screen-card-name">{name}</div>}
-          <div className="screen-card-meta screens-ellipsis" title={folderName}>{meta}</div>
+          <div className="screen-card-meta screens-ellipsis" title={subtitle}>{meta}</div>
         </div>
       ) : renaming ? <div className="screens-tile-label"><RenameInput initial={renameDraft ?? name} onDone={onRename} onCancel={onRenameCancel} /></div> : null}
     </div>
@@ -491,19 +558,19 @@ function ContextMenu({ menu, onClose }: { menu: Menu; onClose: () => void }) {
   useEffect(() => {
     const el = ref.current!; const r = el.getBoundingClientRect();
     setPos({ x: Math.max(8, Math.min(menu.x, innerWidth - r.width - 8)), y: Math.max(8, Math.min(menu.y, innerHeight - r.height - 8)) });
-    (el.querySelector("button") as HTMLElement | null)?.focus();
+    (el.querySelector("button:enabled") as HTMLElement | null)?.focus();
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
     addEventListener("keydown", esc, true); return () => removeEventListener("keydown", esc, true);
   }, [menu]);
   return (
     <div ref={ref} className="menu screens-menu" role="menu" data-state="open" style={{ left: pos.x, top: pos.y }} onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
-        const bs = [...ref.current!.querySelectorAll("button")], k = bs.indexOf(document.activeElement as HTMLButtonElement);
+        const bs = [...ref.current!.querySelectorAll<HTMLButtonElement>("button:enabled")], k = bs.indexOf(document.activeElement as HTMLButtonElement);
         if (e.key === "ArrowDown") { e.preventDefault(); bs[(k + 1) % bs.length]?.focus(); }
         if (e.key === "ArrowUp") { e.preventDefault(); bs[(k - 1 + bs.length) % bs.length]?.focus(); }
       }}>
       {menu.items.map((it, i) => "sep" in it ? <div key={i} className="menu-separator" /> : "heading" in it ? <div key={i} className="screens-menu-heading">{it.heading}</div>
-        : <button key={i} role="menuitem" aria-label={it.ariaLabel} className={`menu-item${it.danger ? " danger" : ""}`} onClick={() => { onClose(); it.run(); }}>{it.checked !== undefined && <span className="screens-menu-check">{it.checked && <Icon name="check" />}</span>}{it.label}{it.kbd && <kbd>{it.kbd}</kbd>}</button>)}
+        : <button key={i} role="menuitem" aria-label={it.ariaLabel} disabled={it.disabled} className={`menu-item${it.danger ? " danger" : ""}`} onClick={() => { onClose(); it.run(); }}>{it.checked !== undefined && <span className="screens-menu-check">{it.checked && <Icon name="check" />}</span>}<span className="screens-ellipsis">{it.label}</span>{it.kbd && <kbd>{it.kbd}</kbd>}</button>)}
     </div>
   );
 }
@@ -544,7 +611,7 @@ function ScreenPage({ ctx, screenId, onRuntime, leading }: { ctx: Ctx; screenId:
   return (
     <>
       <ScreenCanvas client={client} viewId={svc.sessionId} leading={leading}
-        trailing={<button className="icon-button" aria-label="Media" aria-pressed={drawer} title="Media" onClick={() => setDrawer(!drawer)}><Icon name="image" /></button>}
+        trailing={<><ExplorationMenu ctx={ctx} id={screenId} runtime={rt} /><button className="icon-button" aria-label="Media" aria-pressed={drawer} title="Media" onClick={() => setDrawer(!drawer)}><Icon name="image" /></button></>}
         onRuntime={(r) => {
           rt.current = r; opening?.runtime(r); onRuntime?.(r);
           if (r.stage) dropTarget({ accepts: (p) => (p.kind === "media" ? `Add ${p.ids.length > 1 ? count(p.ids.length, "image") : "image"}` : null), drop: (p, at) => drop(p.images ?? [], at) })(r.stage);

@@ -48,6 +48,12 @@ Try this prompt:
 
 Leave a comment on a design, then ask your agent to address it.
 
+## Explore alternatives
+
+Select a Screen in the Library and choose **Explorations** to start or open a related Screen. To start with existing designs, select them on the canvas and choose **Explorations** → **Explore selection**. Changes stay in the exploration.
+
+When you choose a design, select it and use **Exploration** → **Copy selection to** the original Screen. Copies appear beside the originals or as new pages. You can undo the copy in one step.
+
 ## Local data
 
 Screens stores its library in `~/.screens`. Set `SCREENS_HOME` to use another folder. Your agent provider may receive prompts, tool calls, and results.
