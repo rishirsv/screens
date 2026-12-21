@@ -4,7 +4,7 @@
 
 import { areaAt, pageRect, positionAt, reorderedZ, threadPoint, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type Point, type Rect, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition } from "@screens/core";
 import { FOCUS_ANIM_MS, ZOOM_STEP_IN, ZOOM_STEP_OUT, WHEEL_ZOOM_K, clampZoom, fitAll, fitItem, focusEase, lerpCamera, pan, screenToWorld, viewportWorldRect, zoomAround, type Camera, type Size } from "./camera.ts";
-import { boundsOf, intersects, normalizedRect, topItemAt } from "./geometry.ts";
+import { boundsOf, freeRight, intersects, normalizedRect, topItemAt } from "./geometry.ts";
 import { SNAP_SCREEN_PX, snapLead, type Guide } from "./snap.ts";
 import { groupBox, keepsAspect, resizeRect, scaleRect, type Handle, type SizeLimits } from "./resize.ts";
 import { TOOLS, defaultInk, type PencilSize, type ToolId } from "./tools.ts";
@@ -144,6 +144,8 @@ const wheelZoom = (dy: number): number => -dy * WHEEL_ZOOM_K;
 /** A file the shell has already read. No Blob reaches the engine: the runtime keeps the bytes under the hash. */
 export interface DroppedImage { readonly hash: string; readonly mediaType: string; readonly width: number; readonly height: number; readonly title: string }
 export const IMAGE_DROP_MAX_SIDE = 1600, IMAGE_DROP_GAP = 40;
+/** World units between a design and its copy: the gap an added design gets. */
+export const COPY_GAP = 80;
 
 /** Natural size with the longest side capped at IMAGE_DROP_MAX_SIDE and no upscaling; one row, IMAGE_DROP_GAP apart, top-aligned,
  *  centred on `centre`. Rounded to whole world units. */
@@ -183,6 +185,14 @@ export type Command =
   | { readonly kind: "zoom-to-selection" }
   /** Toolbar Copy as image or Shift+Mod+C: the one selected item's picture to the clipboard. */
   | { readonly kind: "copy-image" }
+  /** Mod+D: copies of the selection beside it, selected. On a Presentation or Document they follow the last selected page. */
+  | { readonly kind: "duplicate" }
+  /** Mod+V after Mod+C on designs of this Screen. Beside the originals while they are in view, else in the middle of the
+   *  view; on a Presentation or Document after the selected page. */
+  | { readonly kind: "paste-items"; readonly itemIds: readonly ItemId[] }
+  | { readonly kind: "select-all" }
+  /** A right-click: selects what is under it, unless it is already part of the selection. */
+  | { readonly kind: "menu-target"; readonly target: HitTarget }
 
   /** Roster Follow: keep a participant's work in view (null stops). rect: where it is now, framed at once. */
   | { readonly kind: "follow"; readonly id: string | null; readonly rect: Rect | null }
@@ -357,7 +367,8 @@ function stepInner(s: ViewState, input: CanvasInput, doc: BaseDoc, env: Env, fx:
 // ── Pointer dispatch (POINTER_HAND_PEN_SPEC §2) ──
 
 function pointerDown(s0: ViewState, i: Extract<CanvasInput, { type: "pointer-down" }>, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
-  if (!i.isPrimary || s0.gesture || s0.focus.mode === "returning") return s0;
+  // The right button opens the menu (menu-target). It never drags or pans.
+  if (!i.isPrimary || i.button === 2 || s0.gesture || s0.focus.mode === "returning") return s0;
   const t = i.target;
   let s: ViewState = { ...s0, selection: s0.selection.kind === "stroke" ? items([]) : s0.selection,
     interacting: t.kind === "item" && t.itemId === s0.interacting ? s0.interacting : null };
@@ -874,7 +885,8 @@ function keyDown(s: ViewState, k: Extract<CanvasInput, { type: "key-down" }>, do
     if (key === "1") return command(s, { kind: "fit-all" }, doc, env, fx);
     if (key === "z") return command(s, { kind: k.shift ? "redo" : "undo" }, doc, env, fx);
     if (key === "c" && k.shift) return command(s, { kind: "copy-image" }, doc, env, fx);
-    if (key === "a" && s.focus.mode === "none") return { ...s, selection: items(doc.items.filter((i) => !i.removing).map((i) => i.id)) };
+    if (key === "d" && !k.shift) return command(s, { kind: "duplicate" }, doc, env, fx);
+    if (key === "a") return command(s, { kind: "select-all" }, doc, env, fx);
     return s;
   }
   if (k.shift && k.code === "Digit1") return command(s, { kind: "fit-all" }, doc, env, fx);
@@ -911,6 +923,17 @@ function command(s: ViewState, c: Command, doc: BaseDoc, env: Env, fx: Effect[])
     }
     case "focus": return enterFocus(s, c.itemId, doc, env, fx);
     case "copy-image": { const it = copyableItem(s, doc); if (it) fx.push({ type: "copy-image", itemId: it.id }); return s; }
+    case "duplicate": return addCopies(s, selectedIds(s), false, doc, env, fx);
+    case "paste-items": return addCopies(s, c.itemIds, true, doc, env, fx);
+    case "select-all": return s.focus.mode === "none" ? { ...s, selection: items(doc.items.filter((i) => !i.removing).map((i) => i.id)) } : s;
+    case "menu-target": {
+      const n = s.gesture ? gestureCancel(s, s.gesture, fx) : s, t = c.target;
+      if (presenting(n, doc) || n.focus.mode !== "none") return n;
+      if (t.kind === "stroke") return { ...n, selection: { kind: "stroke", id: t.strokeId } };
+      if (t.kind !== "item" || !doc.byId.has(t.itemId) || selectedIds(n).includes(t.itemId)) return n;
+      // Pencil and Comment keep no selection, so choosing an item to act on returns to Move.
+      return { ...(n.tool === "pencil" || n.tool === "comment" ? selectTool(n, "move") : n), selection: items([t.itemId]), interacting: null };
+    }
     case "exit-focus": return exitFocus(s, doc, env, fx);
     case "follow": { const n = { ...s, following: c.id }; return c.id && c.rect ? keepInView(n, c.rect, true, env, fx) : n; }
     case "locate": return keepInView({ ...s, following: null }, c.rect, true, env, fx);
@@ -1102,6 +1125,30 @@ function stepPage(s: ViewState, doc: BaseDoc, arrow: readonly [number, number], 
   const j = Math.max(0, Math.min(doc.items.length - 1, (at < 0 ? 0 : at) + delta));
   const it = doc.items[j]!;
   return reveal({ ...s, selection: items([it.id]), interacting: null }, it.rect, env, fx);
+}
+
+/** Adds copies of the items and selects them. One op or batch, so one undo step. */
+function addCopies(s: ViewState, ids: readonly ItemId[], paste: boolean, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
+  if (s.focus.mode !== "none" || s.gesture || s.editing) return s;
+  // The service applies edits in order, so an item still being saved can be copied too. One whose add failed cannot.
+  const from = doc.items.filter((it) => ids.includes(it.id) && !it.removing && (it.contentVersion !== null || it.sync !== "failed"));
+  const box = boundsOf(from.map((it) => it.rect));
+  if (!box) return s;
+  const copied = from.map((it) => ({ it, id: env.newId() })), newIds = copied.map((c) => c.id);
+  const n: ViewState = { ...s, autoFit: false, selection: items(newIds), interacting: null };
+  if (s.interacting) fx.push({ type: "blur-active" });
+  if (doc.layout !== "canvas") {
+    const op: Operation = { type: "duplicateItems", copies: copied.map((c) => ({ itemId: c.it.id, id: c.id })) };
+    const sel = selectedIds(s), after = paste ? doc.items.findIndex((it) => it.id === sel.at(-1)) : doc.items.indexOf(from.at(-1)!);
+    const at = after < 0 ? doc.items.length : after + 1;
+    fx.push({ type: "submit", op: at < doc.items.length ? { type: "batch", ops: [op, { type: "reorderItems", itemIds: newIds, to: { index: at } }] } : op });
+    return reveal(n, s.pages.view === "grid" ? gridRect(doc.layout, at, s.viewport.width) : scrollRect(doc.layout, at, s.viewport.width), env, fx);
+  }
+  const v = viewportWorldRect(s.camera, s.viewport);
+  const start = paste && !intersects(box, v) ? { x: Math.round(v.x + v.w / 2 - box.w / 2), y: Math.round(v.y + v.h / 2 - box.h / 2) }
+    : freeRight(box, doc.items.filter((it) => !it.removing).map((it) => it.rect), COPY_GAP);
+  fx.push({ type: "submit", op: { type: "duplicateItems", copies: copied.map((c) => ({ itemId: c.it.id, id: c.id, x: c.it.x + start.x - box.x, y: c.it.y + start.y - box.y })) } });
+  return reveal(n, { ...box, ...start }, env, fx);
 }
 
 /** Dropped or pasted images on a Presentation or Document become pages: after the page under the drop point, after the
