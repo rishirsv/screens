@@ -21,10 +21,10 @@ import { PresenceLayer, PresenceOverlay, PresenceRoster } from "./Presence.tsx";
 
 /** onRuntime hands the runtime to the bench or the dev test hook. Nothing else reaches it. */
 /** leading and trailing are the library shell's controls, placed around the back button and the Screen name. */
-export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onShortcuts, onNotice }: { client: ScreenClient; viewId: string; onRuntime?: (rt: CanvasRuntime) => void; leading?: ReactNode; trailing?: ReactNode;
-  onShortcuts?: () => void; onNotice?: (text: string) => void }) {
-  const shell = useRef({ onShortcuts, onNotice });
-  shell.current = { onShortcuts, onNotice };
+export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onShortcuts }: { client: ScreenClient; viewId: string; onRuntime?: (rt: CanvasRuntime) => void; leading?: ReactNode; trailing?: ReactNode;
+  onShortcuts?: () => void }) {
+  const shell = useRef({ onShortcuts });
+  shell.current = { onShortcuts };
   const [rt] = useState(() => new CanvasRuntime(client, viewId));
   useEffect(() => { onRuntime?.(rt); return () => rt.dispose(); }, [rt]);
   useSyncExternalStore((cb) => rt.subscribe(cb), () => rt.uiVersion);
@@ -126,8 +126,8 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
       const items = readItems(e.clipboardData);
       if (items) {
         e.preventDefault();
-        if (items.screenId !== client.screenId) shell.current.onNotice?.("Copied designs paste only into their own Screen");
-        else if (!items.itemIds.some((id) => rt.doc().byId.has(id))) shell.current.onNotice?.("The copied designs were deleted");
+        if (items.screenId !== client.screenId) rt.dispatch({ type: "command", command: { kind: "paste-items", itemIds: items.itemIds, from: items.screenId } });
+        else if (!items.itemIds.some((id) => rt.doc().byId.has(id))) rt.onNotice?.("The copied designs were deleted");
         else rt.dispatch({ type: "command", command: { kind: "paste-items", itemIds: items.itemIds } });
         return;
       }

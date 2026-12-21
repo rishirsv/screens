@@ -94,6 +94,9 @@ export class CanvasRuntime {
   /** Opens the canvas menu at a window point. The shell sets it; the target is already selected. */
   onMenu: ((target: HitTarget, at: Point) => void) | null = null;
 
+  /** Shows a short message. The shell sets it. */
+  onNotice: ((text: string, error?: boolean) => void) | null = null;
+
   readonly client: ScreenClient;
   readonly viewId: string;
 
@@ -337,6 +340,13 @@ export class CanvasRuntime {
       }
       case "answer-view-command": c.answerViewCommand(e.id, e.outcome); return;
       case "copy-image": this.copyImage(e.itemId); return;
+      case "paste-from":
+        void c.pasteItems(e.screenId, e.itemIds, e.to).then((o) => {
+          if (this.disposed) return;
+          if (o.status === "committed") this.dispatch({ type: "command", command: { kind: "select-copies", itemIds: Object.values(o.copied ?? {}) } });
+          else this.onNotice?.(o.status === "failed" ? `Couldn’t paste: ${o.error.message}` : "Couldn’t confirm the paste", true);
+        }, () => { if (!this.disposed) this.onNotice?.("Couldn’t confirm the paste", true); });
+        return;
     }
   }
 

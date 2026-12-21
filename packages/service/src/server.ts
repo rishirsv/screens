@@ -71,6 +71,7 @@ function operationPayload(m: ClientMessage): string | null {
   switch (m.t) {
     case "op": return payloadKey([m.screenId, m.request !== undefined ? { request: m.request } : m.op]);
     case "copyToParent": return payloadKey(["copyToParent", m.screenId, m.fromScreenId, m.itemIds]);
+    case "pasteItems": return payloadKey(["pasteItems", m.screenId, m.fromScreenId, m.itemIds, m.to]);
     case "history": return payloadKey([m.screenId, "history", m.direction]);
     case "libraryOp": return payloadKey(["library", m.op]);
     case "libraryHistory": return payloadKey(["library-history", m.direction]);
@@ -583,6 +584,18 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         recordUndo(c, m.screenId, m.opId, inverse);
         return outcome;
       });
+      case "pasteItems": return serial(m.screenId, m.opId, async () => {
+        const { outcome, inverse } = await commit(c, m.screenId, m.opId, operationPayload(m)!, (doc, ctx) => {
+          if (!m.to || typeof m.to !== "object" || !Array.isArray(m.itemIds)) return { ok: false, error: { code: "invalid", message: "Name the items to paste and where they go" } };
+          const source = getDoc(m.fromScreenId);
+          if (!source) return { ok: false, error: { code: "not-found", message: "The Screen you copied from was deleted" } };
+          const left = m.itemIds.filter((id) => Object.hasOwn(source.items, id));
+          if (!left.length) return { ok: false, error: { code: "not-found", message: "The copied designs were deleted" } };
+          return copyDesigns(source, doc, left, ctx, crypto.randomUUID(), m.to);
+        });
+        recordUndo(c, m.screenId, m.opId, inverse);
+        return outcome;
+      });
       case "op": {
         // An op may name only content the store holds: upload first. Not remembered, so the same opId works once uploaded.
         if (!receipts.has(m.opId)) {
@@ -823,7 +836,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       accepted.set(opId, { payload, count: (prior?.count ?? 0) + 1 });
     }
     handle(c, m).then(
-      (value) => { if ((m.t === "op" || m.t === "history") && dev?.dropResult()) return; send(c, { t: "result", reqId, ok: true, value }); },
+      (value) => { if ((m.t === "op" || m.t === "history" || m.t === "pasteItems") && dev?.dropResult()) return; send(c, { t: "result", reqId, ok: true, value }); },
       (e: Error & { code?: string }) => send(c, { t: "result", reqId, ok: false, error: publicError(e) }),
     ).finally(() => { if (opId) { const entry = accepted.get(opId); if (entry && --entry.count === 0) accepted.delete(opId); } });
   }

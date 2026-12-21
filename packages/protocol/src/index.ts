@@ -1,7 +1,7 @@
 // Wire messages between the local service and its clients (canvas, MCP adapter, CLI).
 // Only @screens/service and @screens/client import this package.
 
-import type { AssetManifest, CatalogChange, ExportFormat, ObjectDelta, FolderId, GuardedInverse, ItemId, Layout, LibraryCatalog, LibraryOperation, LibraryRef, MediaEntry, MediaSort, Operation, OperationError, OperationId, Placement, Point, Rect, ScreenDoc, ScreenId, SessionId, SnapshotWarning, ThreadId } from "@screens/core";
+import type { AssetManifest, CatalogChange, ExportFormat, ObjectDelta, FolderId, GuardedInverse, ItemId, Layout, LibraryCatalog, LibraryOperation, LibraryRef, MediaEntry, MediaSort, Operation, OperationError, OperationId, PasteTarget, Placement, Point, Rect, ScreenDoc, ScreenId, SessionId, SnapshotWarning, ThreadId } from "@screens/core";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -142,6 +142,8 @@ export type ClientMessage =
   | { readonly t: "list"; readonly reqId: string; readonly parentScreenId?: ScreenId | null; readonly folderId?: FolderId | null; readonly archived?: boolean; readonly query?: string }
   | { readonly t: "create"; readonly reqId: string; readonly title: string; readonly folderId?: FolderId; readonly layout?: Layout; readonly parentScreenId?: ScreenId; readonly itemIds?: readonly ItemId[] }
   | { readonly t: "copyToParent"; readonly reqId: string; readonly screenId: ScreenId; readonly fromScreenId: ScreenId; readonly itemIds: readonly ItemId[]; readonly opId: OperationId }
+  /** Designs copied on another Screen and pasted on this one. Ones deleted since are left out. */
+  | { readonly t: "pasteItems"; readonly reqId: string; readonly screenId: ScreenId; readonly fromScreenId: ScreenId; readonly itemIds: readonly ItemId[]; readonly to: PasteTarget; readonly opId: OperationId }
   /** Subscribes this connection to catalog changes and returns the catalog. */
   | { readonly t: "openLibrary"; readonly reqId: string }
   | { readonly t: "libraryOp"; readonly reqId: string; readonly opId: OperationId; readonly op: LibraryOperation }

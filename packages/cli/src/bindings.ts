@@ -14,7 +14,7 @@ export const COMMAND_VERBS = {
   // Comment card and panel controls are reached by clicking them: @T.row, ui:Resolve, ui:Reopen, ui:Close, @c (Delete), ui:Resolved.
   "open-thread": "click", "resolve-thread": "click", "delete-comment": "click", "comment-filter": "click", "comments-panel": "click", "edit-comment": "click",
   reorder: "key", nudge: "key", "resize-by": "key", "select-next": "key", "zoom-to-selection": "key", "copy-image": "click",
-  duplicate: "key", "paste-items": "key", "select-all": "key", "menu-target": "click",
+  duplicate: "key", "paste-items": "key", "select-copies": "key", "select-all": "key", "menu-target": "click",
   // Roster row buttons: ui:Follow, ui:Locate, and the off-screen markers.
   follow: "click", locate: "click",
   // The Scroll, Grid and Present controls of a Presentation or Document.
@@ -38,7 +38,7 @@ export const INPUT_SOURCES = {
 export const EFFECT_LAYERS = {
   capture: "view", release: "view", submit: "pending", transient: "presence", undo: "history", redo: "history",
   "request-frame": "view", "settle-timer": "view", "blur-active": "dom", "publish-context": "context", "answer-view-command": "last",
-  "copy-image": "dom",
+  "copy-image": "dom", "paste-from": "doc",
 } as const satisfies Record<Effect["type"], Layer>;
 
 /** How the doc encoder shows each ScreenDoc field. */
