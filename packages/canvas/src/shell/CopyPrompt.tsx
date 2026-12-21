@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Icon } from "./icons.tsx";
 
 /** Copies text from a click. Embedded views may be refused the clipboard API, but the browser's copy command still works there. */
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { /* refused: use the copy command */ }
   const copy = (e: ClipboardEvent) => { e.preventDefault(); e.stopImmediatePropagation(); e.clipboardData?.setData("text/plain", text); };
   document.addEventListener("copy", copy, true);

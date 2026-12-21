@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { threadArea, threadPoint, type Author, type Rect } from "@screens/core";
 import { isUnsaved, panelThreads, presentThread, renderDocOf, type BaseDoc, type Command, type DisplayThread, type ViewState } from "../engine/index.ts";
 import type { CanvasRuntime } from "./runtime.ts";
+import { copyText } from "./CopyPrompt.tsx";
 import { Icon } from "./icons.tsx";
 
 const authorName = (a: Author) => a.kind === "agent" ? a.name.charAt(0).toUpperCase() + a.name.slice(1) : "You";
@@ -248,6 +249,26 @@ function Composer({ rt, label, draftKey, disabled, edit = false, onSubmit }: { r
   </div>;
 }
 
+/** Hands every open comment to the agent: posts the request in the chat that embeds this view, or copies it to paste.
+ *  The agent reads the comments itself, so the request names the Screen and never quotes them. */
+function AskAgent({ rt, title }: { rt: CanvasRuntime; title: string }) {
+  const [state, setState] = useState<"asking" | "sent" | "copied" | "failed" | null>(null);
+  useEffect(() => {
+    if (!state || state === "asking") return;
+    const timer = setTimeout(() => setState(null), 2000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const ask = async () => {
+    if (state === "asking") return;
+    setState("asking");
+    const text = `Address the open comments on my Screen “${title}” (${rt.client.screenId}) in Screens. Make the change each one asks for, reply with what you did, then resolve it. If one is unclear, reply with your question and leave it open.`;
+    setState(await rt.client.sendMessage(text) ? "sent" : await copyText(text) ? "copied" : "failed");
+  };
+  return <button type="button" className="button small" data-ask-agent={state ?? ""} title="Ask your agent to address the open comments" onClick={() => void ask()}>
+    <span aria-live="polite">{state === "sent" ? "Sent" : state === "copied" ? "Copied. Paste it to your agent." : state === "failed" ? "Couldn’t copy" : "Ask agent"}</span>
+  </button>;
+}
+
 /** Optional index; playback uses the same thread content without editing controls. */
 export function CommentsPanel({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseDoc; view: ViewState }) {
   const present = view.pages.view === "present";
@@ -275,5 +296,6 @@ export function CommentsPanel({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseD
         </button>;
       })}
     </div>
+    {!present && doc.threads.some((t) => !t.resolved && !isUnsaved(t)) && <div className="screens-comments-foot"><AskAgent rt={rt} title={doc.title} /></div>}
   </div>;
 }

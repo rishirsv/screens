@@ -30,12 +30,14 @@ A comment thread is a pin with a conversation, pinned to a snapshot or to the ca
 - `comment-scroll`: a long conversation scrolls internally without moving the camera, hides when its pin leaves view and can be located from the panel.
 - `comment-edit-conflict`: a concurrent edit is refused when the person saves stale text, keeping their proposed change recoverable.
 
+- `comment-ask-agent`: Ask agent appears in the Comments panel while a saved thread is open. In the browser it copies one request that names the Screen, ready to paste to an agent.
+
 - `comment-keyboard`: closing an anchored thread returns focus to its pin, where Enter reopens it without a pointer.
 
 ## How to get to it (user POV)
 
 - Press C or choose Comment, then click the canvas or a snapshot. The composer opens beside the pin; Enter sends, Shift+Enter adds a line and Escape cancels. Drag instead of clicking to outline an area. Saved annotations show numbered pins and compact text bubbles. Click one to open the conversation in place, with replies, editing, Resolve/Reopen and deletion.
-- Comments opens the optional index on the right, initially hidden in every view. Selecting a row opens the anchored conversation. Its Resolved checkbox shows resolved threads. In Present the index follows the current slide and expands read-only conversations; pins stay hidden.
+- Comments opens the optional index on the right, initially hidden in every view. Selecting a row opens the anchored conversation. Its Resolved checkbox shows resolved threads. Ask agent hands every open comment to the agent: it posts the request in the chat that shows the canvas, or copies it when there is none. In Present the index follows the current slide and expands read-only conversations; pins stay hidden.
 
 ## Driving it with screens-cli
 
@@ -453,6 +455,22 @@ key Enter
 expect dom.card=@T dom.composer=Reply
 key Escape
 expect dom.card=null
+```
+
+```screens id=comment-ask-agent
+click ui:Comments
+add_comment x=150 y=300 text="Tighten the header" as=@T
+mark
+click ui:"Ask agent"
+wait dom.panel=[@T]
+click @T
+key Mod+v
+expect dom.commentValue has "Address the open comments on my Screen" dom.commentValue has @S doc.rev=+0
+shot as=ask-agent-open
+key Escape
+resolve_comment threadId=@T
+wait dom.panel=[]
+shot as=ask-agent-none
 ```
 
 ## Gotchas

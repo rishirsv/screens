@@ -226,6 +226,8 @@ body { background: var(--window); color: var(--text); font: var(--text-md) / var
 .screens-comments-panel { max-height: calc(100vh - 7 * var(--space-6)); }
 .screens-comments-panel .panel-head { padding-inline: var(--comment-inset); }
 .screens-comments-panel .panel-body { min-height: 0; padding: var(--space-1) 0; }
+.screens-comments-foot { flex: none; padding: var(--space-2); border-top: 1px solid var(--line-subtle); }
+.screens-comments-foot .button { width: 100%; justify-content: center; }
 .screens-comments-panel .panel-body > .screens-muted { display: block; padding: var(--space-1) var(--comment-inset); }
 .screens-comments-panel .screens-row-button {
   width: calc(100% - 2 * var(--space-1));

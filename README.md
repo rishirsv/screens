@@ -46,7 +46,7 @@ Try this prompt:
 
 > Design three directions for a sign-in screen in Screens.
 
-Leave a comment on a design, then ask your agent to address it.
+Leave comments on your designs, then choose **Ask agent** in the Comments panel. Screens sends the request to your chat, or copies it for you to paste.
 
 ## Explore alternatives
 

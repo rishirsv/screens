@@ -8,6 +8,8 @@ A stand-in host relays MCP Apps messages to the real adapter while the canvas ru
 
 - Both: Copy as image gets a design’s 2x PNG through the relay and puts it on the clipboard. When the host refuses the clipboard, as Claude Desktop does, the view hands it the same PNG as a file.
 
+- Both: Ask agent in the Comments panel posts one message in the host’s chat that names the Screen. When the host refuses it, the same text goes on the clipboard.
+
 - Both: when the host offers its large view, the view asks for it on load. If the host refuses because no click or key press came with the request, the view asks once more on the first press, with the press stamp. It stops asking once the host grants the view.
 
 - `bridge-claude`: the Claude adapter opens the same interactive library and Screen, relays edits and events, and returns a working browser fallback.
@@ -22,12 +24,12 @@ A stand-in host relays MCP Apps messages to the real adapter while the canvas ru
 
 ```screens id=bridge-live
 probe bridge
-expect last.largeView=true last.copyImage=true last.copyFallback=true last.annotations=true last.focusedWheel=true last.standardsMode=true last.browserTabIgnored=true last.libraryInput=true last.draftProgress=true last.leftScreen=true last.libraryLinks=true last.onDemandCover=true last.resource=true last.opened=true last.viewScreen=true last.live=true last.pending=true last.selection=true last.reconnect=true last.teardown=true last.sandbox=allow-scripts last.fetch=blocked last.assets=true last.localRequests=0 last.uploadChunks>1
+expect last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.annotations=true last.focusedWheel=true last.standardsMode=true last.browserTabIgnored=true last.libraryInput=true last.draftProgress=true last.leftScreen=true last.libraryLinks=true last.onDemandCover=true last.resource=true last.opened=true last.viewScreen=true last.live=true last.pending=true last.selection=true last.reconnect=true last.teardown=true last.sandbox=allow-scripts last.fetch=blocked last.assets=true last.localRequests=0 last.uploadChunks>1
 ```
 
 ```screens id=bridge-claude
 probe bridge-claude
-expect last.largeView=true last.copyImage=true last.copyFallback=true last.resource=true last.libraryInput=true last.annotations=true last.browserTabIgnored=true last.live=true last.teardown=true last.localRequests=0
+expect last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.resource=true last.libraryInput=true last.annotations=true last.browserTabIgnored=true last.live=true last.teardown=true last.localRequests=0
 ```
 
 ```screens id=bridge-no-relay
