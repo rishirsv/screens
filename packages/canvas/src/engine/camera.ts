@@ -32,16 +32,16 @@ export function fitAll(b: Rect | null, v: Size): Camera | null {
 }
 
 /** Focus fit: margin 16 below 700 px wide, else 48; capped at 2. Scroll fits tall objects to width, up to 100%, starting at the top.
- *  An explicit zoom/offset keeps the person's adjustment, clamped to the item. */
-export function fitItem(r: Rect, v: Size, { zoom, offset, fit = "contain" }: { readonly zoom?: number; readonly offset?: Point; readonly fit?: "contain" | "scroll" } = {}): Camera {
-  const m = v.width < 700 ? 16 : 48;
-  const width = (v.width - 2 * m) / Math.max(1, r.w), height = (v.height - 2 * m) / Math.max(1, r.h);
+ *  An explicit zoom/offset keeps the person's adjustment, clamped to the item. right: a strip of the viewport a side panel covers. */
+export function fitItem(r: Rect, v: Size, { zoom, offset, fit = "contain", right = 0 }: { readonly zoom?: number; readonly offset?: Point; readonly fit?: "contain" | "scroll"; readonly right?: number } = {}): Camera {
+  const m = v.width < 700 ? 16 : 48, open = Math.max(1, v.width - right);
+  const width = Math.max(1, open - 2 * m) / Math.max(1, r.w), height = (v.height - 2 * m) / Math.max(1, r.h);
   const contain = Math.min(2, width, height);
   const z = clampZoom(zoom ?? (fit === "scroll" ? Math.max(contain, Math.min(1, width)) : contain));
-  const cx = v.width / 2 - (r.x + r.w / 2) * z, cy = v.height / 2 - (r.y + r.h / 2) * z;
+  const cx = open / 2 - (r.x + r.w / 2) * z, cy = v.height / 2 - (r.y + r.h / 2) * z;
   if (!offset) return { x: cx, y: fit === "scroll" && zoom === undefined && r.h * z > v.height - 2 * m ? m - r.y * z : cy, z };
   const lim = (scaled: number, view: number) => Math.max(0, (scaled - view) / 2 + 48);
-  const lx = lim(r.w * z, v.width), ly = lim(r.h * z, v.height);
+  const lx = lim(r.w * z, open), ly = lim(r.h * z, v.height);
   return { z, x: cx + Math.max(-lx, Math.min(lx, offset.x)), y: cy + Math.max(-ly, Math.min(ly, offset.y)) };
 }
 

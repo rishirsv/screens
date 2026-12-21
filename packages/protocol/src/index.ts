@@ -159,6 +159,8 @@ export type ClientMessage =
   /** The object's picture at its committed size. A requested version or size (widthxheight) must match.
    *  pieces crops it to their union. Answer: PosterAnswer. */
   | { readonly t: "poster"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId; readonly pieces?: readonly string[]; readonly contentVersion?: string; readonly size?: string }
+  /** An object drawn at 2x for Copy as image, as base64 PNG. Never stored. */
+  | { readonly t: "still"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId; readonly contentVersion: string }
   /** One overview image of a Screen from its stored pictures, with a legend. Answer: MontageAnswer. */
   | { readonly t: "montage"; readonly reqId: string; readonly screenId: ScreenId; readonly rect?: Rect; readonly maxSize?: number; readonly labels?: boolean }
   /** Builds a download of the Screen, or of itemIds. Answer: ExportAnswer. The file is then at /export/<id> on the canvas origin. */

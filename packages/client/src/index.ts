@@ -41,6 +41,10 @@ export interface ScreenClient {
   readonly transportKind: "websocket" | "app";
   readContent(hash: string): Promise<Uint8Array>;
   poster(itemId: string, contentVersion?: string, size?: string): Promise<PosterAnswer>;
+  /** A design drawn at 2x as a PNG, for Copy as image. Rejects when the design has moved on from this version. */
+  still(itemId: string, contentVersion: string): Promise<Uint8Array>;
+  /** Hands the person a file through the host that embeds this view. False when there is no such host or it refuses. */
+  saveFile(name: string, bytes: Uint8Array): Promise<boolean>;
   readonly screenId: ScreenId;
   get(): ScreenState;
   subscribe(cb: () => void): () => void;
@@ -153,8 +157,8 @@ export interface ServiceTransport {
   request<T>(message: RequestBody): Promise<T>;
   post(message: ClientMessage): void;
   sendChunk(hash: string, size: number, offset: number, bytes: Uint8Array): Promise<{ held: number }>;
-  /** App views: asks the host to save a file, base64 as given. null when the host cannot. */
-  readonly saveFile?: ((name: string, base64: string) => Promise<boolean>) | null;
+  /** App views: asks the host to save a file, given as bytes or base64. null when the host cannot. */
+  readonly saveFile?: ((name: string, file: string | Uint8Array) => Promise<boolean>) | null;
   onEvent(cb: (message: ServerMessage) => void): () => void;
   onConnection(cb: (connected: boolean) => void): () => void;
   close(): void;
@@ -466,6 +470,8 @@ export function connectService(transport: ServiceTransport): Service {
 
     return {
       screenId, transportKind: transport.kind, readContent: service.readContent,
+      still: async (itemId, contentVersion) => base64ToBytes(await request<string>({ t: "still", screenId, itemId, contentVersion })),
+      saveFile: async (name, bytes) => (await transport.saveFile?.(name, bytes)) ?? false,
       poster: (itemId, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, contentVersion, size }),
       get: () => state,
       subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },

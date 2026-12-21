@@ -8,7 +8,15 @@ import { Icon } from "./icons.tsx";
 
 const authorName = (a: Author) => a.kind === "agent" ? a.name.charAt(0).toUpperCase() + a.name.slice(1) : "You";
 const Avatar = ({ author }: { author: Author }) => <span className={author.kind === "agent" ? "avatar agent" : "avatar"}>{authorName(author).charAt(0)}</span>;
-const time = (t: number) => isUnsaved({ createdAt: t }) ? "" : new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+/** Today shows the time alone; an older comment leads with its day, and with its year once that differs. */
+function time(t: number): string {
+  if (isUnsaved({ createdAt: t })) return "";
+  const d = new Date(t), now = new Date(), clock = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return clock;
+  if (d.toDateString() === new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).toDateString()) return `Yesterday, ${clock}`;
+  return `${d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })}, ${clock}`;
+}
+const Time = ({ at }: { at: number }) => <span className="comment-time" title={isUnsaved({ createdAt: at }) ? undefined : new Date(at).toLocaleString([], { dateStyle: "full", timeStyle: "short" })}>{time(at)}</span>;
 const dispatch = (rt: CanvasRuntime, command: Command) => rt.dispatch({ type: "command", command });
 function useScrollActivity() {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -166,7 +174,7 @@ function ThreadDetail({ rt, t, view, target, readOnly = false }: { rt: CanvasRun
     }}>
       {t.comments.map((c, i) => <div key={c.id} className="comment-thread" data-comment={c.id} data-sync={c.sync} style={{ opacity: c.removing ? 0.45 : 1 }}>
         <div className="comment-head">
-          <Avatar author={c.author} /><span className="comment-author">{authorName(c.author)}</span><span className="comment-time">{time(c.createdAt)}</span>
+          <Avatar author={c.author} /><span className="comment-author">{authorName(c.author)}</span><Time at={c.createdAt} />
           {c.sync === "pending" && <span className="spinner screens-mini-spinner" aria-label="Saving" />}
           {c.sync === "failed" && <span className="comment-time" role="status">Not saved</span>}
           <span className="spacer" />
@@ -262,7 +270,7 @@ export function CommentsPanel({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseD
           data-thread-row={t.id} aria-label={`Open comment ${number}`} aria-pressed={view.comment.activeThreadId === t.id && view.comment.expanded}
           onClick={() => dispatch(rt, { kind: "open-thread", threadId: t.id })}>
           <span className="comment-head"><Avatar author={first.author} /><span className="comment-author">{authorName(first.author)}</span>
-            <span className="comment-time">{time(first.createdAt)}</span><span className="comment-time">{t.comments.length > 1 ? `${t.comments.length - 1} ${t.comments.length === 2 ? "reply" : "replies"}` : ""}</span></span>
+            <Time at={first.createdAt} /><span className="comment-time">{t.comments.length > 1 ? `${t.comments.length - 1} ${t.comments.length === 2 ? "reply" : "replies"}` : ""}</span></span>
           <span className="comment-target" title={target}>{target}</span><span className="comment-body">{first.text}</span>
         </button>;
       })}

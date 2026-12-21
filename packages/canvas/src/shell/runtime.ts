@@ -2,8 +2,9 @@
 // CanvasInput, runs effects, and owns timers, frame mounts and the bridge.
 
 import type { ScreenClient, ScreenState } from "@screens/client";
-import { contentHashes, TITLE_MAX, type ItemId, type Operation, type Point, type Rect } from "@screens/core";
+import { contentHashes, imageInfo, TITLE_MAX, type ItemId, type Operation, type Point, type Rect } from "@screens/core";
 import {
+  type DisplayItem,
   HANDLES, baseDocOf, initialViewState, intersects, presentIndex, rankLiveFrames, shownDocOf, scrollRect, storedScrollViewport, step, viewportWorldRect, CAMERA_SETTLE_MS, READY_RETRY_MS,
   type BaseDoc, type CanvasInput, type DroppedImage, type Env, type ViewState, type ViewCommand, type HitTarget, type Handle,
 } from "../engine/index.ts";
@@ -138,39 +139,57 @@ export class CanvasRuntime {
   }
 
   /** Copy as image: where the last copy stands, for the toolbar button and its toast. */
-  copy: { readonly id: number; readonly state: "copying" | "copied" | "failed" } | null = null;
+  copy: { readonly id: number; readonly state: "copying" | "copied" | "saved" | "failed" } | null = null;
   private copySeq = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Writes the item's picture to the clipboard as a PNG: a design as a fresh 2x render, an image as its own pixels.
    *  Runs inside the click or key press, because the clipboard only accepts a write the person started; the PNG
-   *  arrives later as a promise. */
+   *  arrives later as a promise. A host that refuses the write from its embedded view is handed the PNG as a file. */
   private copyImage(itemId: ItemId): void {
-    const it = this.doc().byId.get(itemId);
-    if (!it || !navigator.clipboard?.write) return this.setCopy(++this.copySeq, "failed");
-    const url = it.kind === "reference-image" ? (it.assetHash && (this.localImage(it.assetHash) ?? `/content/${it.assetHash}`))
-      : it.contentVersion && `/still/${this.client.screenId}/${it.id}/${it.contentVersion}`;
-    if (!url) return this.setCopy(++this.copySeq, "failed");
-    const id = ++this.copySeq;
+    const id = ++this.copySeq, it = this.doc().byId.get(itemId);
+    const source = it && this.pictureOf(it);
+    if (!it || !source) return this.setCopy(id, "failed");
     this.setCopy(id, "copying");
-    const png = fetch(url).then(async (r) => {
-      if (!r.ok) throw new Error(`${r.status}`);
-      const b = await r.blob();
+    const png = source.then(async (b) => {
       if (b.type === "image/png") return b;
       const bmp = await createImageBitmap(b), c = new OffscreenCanvas(bmp.width, bmp.height);
       c.getContext("2d")!.drawImage(bmp, 0, 0); bmp.close();
       return c.convertToBlob({ type: "image/png" });
     });
-    navigator.clipboard.write([new ClipboardItem({ "image/png": png })])
-      .then(() => this.setCopy(id, "copied"), () => this.setCopy(id, "failed"));
+    const write = async () => {
+      if (!navigator.clipboard?.write) throw new DOMException("No clipboard", "NotAllowedError");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    };
+    write().then(() => this.setCopy(id, "copied"), async (e: unknown) => {
+      if (this.client.transportKind !== "app" || !(e instanceof DOMException) || e.name !== "NotAllowedError") throw e;
+      const name = `${it.title.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Design"}.png`;
+      const saved = await this.client.saveFile(name, new Uint8Array(await (await png).arrayBuffer()));
+      this.setCopy(id, saved ? "saved" : "failed");
+    }).catch(() => this.setCopy(id, "failed"));
     if (!this.env.reducedMotion) flyToButton(this.stage?.querySelector<HTMLElement>(`[data-item="${CSS.escape(itemId)}"] .frame-surface`) ?? null);
   }
 
-  private setCopy(id: number, state: "copying" | "copied" | "failed"): void {
+  /** The item's picture, or null when it has none. An MCP App cannot reach the service's addresses, so it asks through the relay. */
+  private pictureOf(it: DisplayItem): Promise<Blob> | null {
+    const get = async (url: string) => { const r = await fetch(url); if (!r.ok) throw new Error(`${r.status}`); return r.blob(); };
+    const app = this.client.transportKind === "app";
+    if (it.kind === "reference-image") {
+      if (!it.assetHash) return null;
+      const dropped = this.dropped.get(it.assetHash);
+      const bytes = dropped ? Promise.resolve(dropped.bytes) : app ? this.client.readContent(it.assetHash) : null;
+      return bytes ? bytes.then((b) => new Blob([b as Uint8Array<ArrayBuffer>], { type: imageInfo(b)?.mediaType })) : get(`/content/${it.assetHash}`);
+    }
+    if (!it.contentVersion) return null;
+    return app ? this.client.still(it.id, it.contentVersion).then((b) => new Blob([b as Uint8Array<ArrayBuffer>], { type: "image/png" }))
+      : get(`/still/${this.client.screenId}/${it.id}/${it.contentVersion}`);
+  }
+
+  private setCopy(id: number, state: "copying" | "copied" | "saved" | "failed"): void {
     if (id !== this.copySeq) return;
     if (this.copyTimer) { clearTimeout(this.copyTimer); this.copyTimer = null; }
     this.copy = { id, state };
-    if (state !== "copying") this.copyTimer = setTimeout(() => { if (this.copy?.id === id) { this.copy = null; this.uiVersion++; this.emit(); } }, state === "copied" ? COPIED_MS : COPY_FAILED_MS);
+    if (state !== "copying") this.copyTimer = setTimeout(() => { if (this.copy?.id === id) { this.copy = null; this.uiVersion++; this.emit(); } }, state === "copied" ? COPIED_MS : COPY_NOTICE_MS);
     this.uiVersion++; this.emit();
   }
 
@@ -547,7 +566,7 @@ export function isEditable(t: EventTarget | null): boolean {
   return !!el && (!!el.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], .menu"));
 }
 
-const COPIED_MS = 1400, COPY_FAILED_MS = 4000;
+const COPIED_MS = 1400, COPY_NOTICE_MS = 4000;
 
 /** A shutter flash on the frame, then a picture of it shrinks along a short arc into the Copy as image button. */
 function flyToButton(surface: HTMLElement | null): void {

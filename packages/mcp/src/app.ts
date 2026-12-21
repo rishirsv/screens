@@ -9,7 +9,7 @@ import { connectWebSocketTransport, type ServiceTransport, type RequestBody } fr
 import type { ClientMessage, ServerMessage } from "@screens/protocol";
 import { bundle, canvasAssets, ensureService, openingConfigScript, readOpeningConfig, screensHome } from "@screens/service";
 
-const allowed = new Set(["list", "create", "copyToParent", "openLibrary", "libraryOp", "libraryHistory", "purge", "searchMedia", "open", "op", "history", "status", "upload", "importScreen", "poster", "export", "readExport"]);
+const allowed = new Set(["list", "create", "copyToParent", "openLibrary", "libraryOp", "libraryHistory", "purge", "searchMedia", "open", "op", "history", "status", "upload", "importScreen", "poster", "still", "export", "readExport"]);
 const posts = new Set(["transient", "context", "leave", "viewCommandAnswer"]);
 const meta = { ui: { visibility: ["app"] } };
 // App-only relay tools return structuredContent.value; bridge.ts never reads content text on success.
@@ -123,6 +123,6 @@ export function registerAppResource(server: McpServer): void {
       adapterIdentity: { name: bundle?.name ?? "screens-worktree", version: bundle?.version ?? "source", source: bundle ? "release" : "worktree", sha256: crypto.createHash("sha256").update(fs.readFileSync(fileURLToPath(import.meta.url))).digest("hex") } }) : "";
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Screens</title><style>${css.replace(/<\/style/gi, "<\\/style")}</style><script>window.__SCREENS_APP__=true;${opening}</script></head><body><div id="root"></div><script type="module">${js.replace(/<\/script/gi, "<\\/script")}</script></body></html>`;
     return { contents: [{ uri: APP_URI, mimeType: "text/html;profile=mcp-app", text: html,
-      _meta: { ui: { preferredDisplayMode: "fullscreen", csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false }, "openai/ui": { availableDisplayModes: ["fullscreen"], preferredDisplayMode: "fullscreen" } } }] };
+      _meta: { ui: { preferredDisplayMode: "fullscreen", permissions: { clipboardWrite: {} }, csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: false }, "openai/ui": { availableDisplayModes: ["fullscreen"], preferredDisplayMode: "fullscreen" } } }] };
   });
 }

@@ -6,6 +6,7 @@ import { PAGE_SIZE, isScreenArchived, libraryView, parseQuery, searchMedia, side
 import type { LibraryClient, ScreenClient, Service } from "@screens/client";
 import { copyableItem, selectedIds, type Command, type DroppedImage, type HitTarget } from "../../engine/index.ts";
 import type { CanvasRuntime } from "../runtime.ts";
+import { CopyPrompt } from "../CopyPrompt.tsx";
 import { ScreenCanvas } from "../ScreenCanvas.tsx";
 import { Icon } from "../icons.tsx";
 import { Shortcuts } from "../Shortcuts.tsx";
@@ -556,6 +557,9 @@ function LibraryView({ ctx, route }: { ctx: Ctx; route: ViewRoute }) {
           <Icon name={media ? "image" : route.kind === "archive" ? "archive" : "layout"} />
           <h2>{search ? "No matches" : media ? "No media yet" : row ? `No ${row.title} yet` : route.kind === "archive" ? "Archive is empty" : route.kind === "folder" ? "No Screens in this folder" : "No Screens yet"}</h2>
           {media && !search && <p>Paste or drop images here</p>}
+          {!media && !search && route.kind !== "archive" && <CopyPrompt text={row
+            ? `Create a new ${row.one.toLowerCase()} in Screens, then ask me what it should be about.`
+            : `Create a new Screen${folder ? ` in my “${folder.name}” folder` : ""} in Screens, then ask me what to design.`} />}
         </div></div>} />
       {focus && media && (
         <MediaFocus items={mediaList} index={Math.max(0, focus.index)} catalog={cat} lib={lib} inspector={inspector} onInspector={setInspector}
@@ -608,7 +612,7 @@ function TileView({ t, ctx, subtitle, archived, renaming, renameDraft, fresh, on
 function Cover({ screen }: { screen?: ScreenCover }) {
   const obj = screen?.coverObject;
   const src = obj ? `/poster/${screen.id}/${obj.itemId}/${obj.contentVersion}?s=${obj.width}x${obj.height}` : undefined;
-  return <Thumb key={src ?? screen?.cover} hash={screen?.cover} page={screen?.layout ?? (obj ? "canvas" : undefined)} src={src} />;
+  return <Thumb key={src ?? screen?.cover} hash={screen?.cover} page={screen?.layout} src={src} />;
 }
 
 function DeleteConfirmation({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {

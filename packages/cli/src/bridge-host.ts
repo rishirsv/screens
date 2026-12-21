@@ -79,6 +79,27 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     await snap.contentFrame().locator("body").evaluate((body) => { if (getComputedStyle(body).backgroundColor !== "rgb(1, 2, 3)") throw new Error("inlined stylesheet did not load"); });
     await tool("edit_object", { screenId, itemId: id, edits: [{ at: "title", text: "After" }] });
     await snap.contentFrame().locator('[data-pid="title"]').filter({ hasText: "After" }).waitFor({ timeout: 15000 });
+    // Copy as image: the picture comes through the relay, because this page cannot reach the service's image address.
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const copyState = (state: string) => appFrame.locator(`[data-copy-image][data-state="${state}"]`).waitFor({ timeout: 15000 });
+    const pngSize = (b64: string) => { const b = Buffer.from(b64, "base64"); return b.toString("latin1", 1, 4) === "PNG" ? `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}` : "not a PNG"; };
+    await appFrame.locator(`[data-item="${id}"] .frame-title`).click();
+    await appFrame.locator("[data-copy-image]").click();
+    await copyState("copied");
+    const copied = pngSize(await page.evaluate(async () => {
+      const blob = await (await navigator.clipboard.read())[0]!.getType("image/png");
+      return btoa(Array.from(new Uint8Array(await blob.arrayBuffer()), (b) => String.fromCharCode(b)).join(""));
+    }));
+    if (copied !== "800x600") throw new Error(`Copy as image put ${copied} on the clipboard, not the 2x picture`);
+    // A host may refuse clipboard writes from embedded views. The view then hands it the same picture as a file, if it saves files.
+    await appFrame.waitForFunction(() => !document.querySelector("[data-copy-image][data-state]"));
+    await appFrame.evaluate(() => { navigator.clipboard.write = () => Promise.reject(new DOMException("Write permission denied.", "NotAllowedError")); });
+    await appFrame.locator("[data-copy-image]").click();
+    if (adapterHost === "codex") {
+      await copyState("saved");
+      const saved = await page.evaluate(() => (window as any).__saved.splice(0) as { uri: string; mimeType: string; blob: string }[]);
+      if (saved.length !== 1 || saved[0]!.uri !== "file:///Bridge%20probe.png" || saved[0]!.mimeType !== "image/png" || pngSize(saved[0]!.blob) !== "800x600") throw new Error("a refused copy did not offer the picture as a file");
+    } else await copyState("failed");
     // Annotations are Screens UI inside the app resource, with every edit relayed through app-only tools.
     if (await appFrame.locator(".screens-comments-panel").count()) throw new Error("comments panel did not start hidden");
     const note = (await tool("add_comment", { screenId, itemId: id, x: 40, y: 40, text: "Review this spacing" })).structuredContent as { threadId: string };
@@ -237,7 +258,7 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if ((await service.inspect(secret)).conns.some((c) => c.sessionId === viewSession)) throw new Error("teardown left the canvas connected");
     if (requests.length) throw new Error(`page requested local origins: ${requests.join(", ")}`);
     if ((await displayRequests()).length !== 2) throw new Error(`the view kept asking for the large view after the host granted it: ${JSON.stringify(await displayRequests())}`);
-    return { exports: true, largeView: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
+    return { exports: true, largeView: true, copyImage: true, copyFallback: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
   } catch (e) {
     const frame = page.frames().find((f) => f !== page.mainFrame());
     const images = await frame?.evaluate(() => [...document.querySelectorAll("[data-item]")].map((el) => { const img = el.querySelector("img"); return { id: el.getAttribute("data-item"), width: img?.naturalWidth, src: img?.currentSrc.slice(0, 30) }; })).catch(() => null);

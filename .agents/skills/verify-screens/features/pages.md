@@ -5,6 +5,7 @@ A Presentation (`layout: slides`, 1920x1080 pages) or a Document (`layout: a4`, 
 ## Sub-features
 
 - `pages-filmstrip`: a focused slide brings the filmstrip under the stage; clicking a thumbnail focuses that slide; the Slides button hides it and the choice holds.
+- `pages-side-panel`: a focused slide fits beside an open Layers or Comments panel, and takes the full width when the panel closes. A focused image has no layers, so it always takes the full width.
 - `pages-agent`: `create_screen layout=slides` makes a Presentation; `add_object` appends pages at the page size and inserts at `index`; `reorder_items to={index}` moves a page; free placement and world comments are refused.
 - `pages-undo`: placement writes no revision, so undoing an add still works after another page moved, and `update_object` with a revision read before the move still commits.
 - `pages-scroll`: in the scroll view a drag on a page pans and never moves it; arrows step the selection between pages; pencil marks only land on a page.
@@ -63,6 +64,28 @@ wait dom.filmstrip.pages.size=2
 key Escape
 wait view.focus=none
 expect dom.filmstrip=null
+```
+
+```screens id=pages-side-panel
+create_screen title=Beside layout=slides as=@P
+add_object title=One files=fixture:slide as=@A
+focus @A
+wait frames.@A.load=ready view.sidePanel=246
+expect view.camera.x=48
+mark
+click ui:Layers
+wait view.sidePanel=0
+expect view.camera.z>+0 doc.rev=+0
+click ui:Comments
+wait view.sidePanel>246
+expect view.camera.z<+0 view.camera.x=48
+click ui:Comments
+click ui:Layers
+wait view.sidePanel=246
+add_image title=Photo mediaType=image/png width=40 height=40 base64=iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg== as=@I
+focus_item itemId=@I
+wait view.focus=focused:@I view.sidePanel=0
+expect view.camera.x>48
 ```
 
 ```screens id=pages-undo

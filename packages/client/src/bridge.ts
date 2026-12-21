@@ -161,8 +161,8 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
     post: (message: ClientMessage) => { void openingRequest(`app.post.${message.t}`, () => call("_screens_call", { kind: "post", message })).catch(() => {}); },
     sendChunk: (hash, size, offset, bytes) => openingRequest("app.chunk", () => call("_screens_call", { kind: "chunk", hash, size, offset, bytes: b64(bytes) })),
     // The view is sandboxed without downloads, so the host saves the file, usually after asking the person.
-    saveFile: hostSaves ? async (name, blob) => {
-      const r = await rpc("ui/download-file", { contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: DOWNLOAD_TYPES[name.split(".").pop()!] ?? "application/octet-stream", blob } }] }) as { isError?: boolean } | undefined;
+    saveFile: hostSaves ? async (name, file) => {
+      const r = await rpc("ui/download-file", { contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: DOWNLOAD_TYPES[name.split(".").pop()!] ?? "application/octet-stream", blob: typeof file === "string" ? file : b64(file) } }] }) as { isError?: boolean } | undefined;
       return !r?.isError;
     } : null,
     onEvent: (cb) => { events.add(cb); return () => events.delete(cb); },
