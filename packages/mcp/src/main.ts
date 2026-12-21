@@ -20,8 +20,7 @@ import { FRAGMENT_MAX, MONTAGE_SIZE, MONTAGE_SIZE_MAX, MONTAGE_SIZE_MIN, docRect
 const hostArg = process.argv.indexOf("--host");
 const host: Host = hostArg > 0 && (process.argv[hostArg + 1] === "claude" || process.argv[hostArg + 1] === "codex") ? process.argv[hostArg + 1] as Host : null;
 
-// The Claude Code and Codex plugins pass --browser: the canvas opens at its local URL in the host's in-app browser,
-// and no MCP App view is registered. Without it, open_screen shows the interactive MCP App (the Claude Desktop connector).
+// Claude Code uses its Browser pane. Codex and the Claude Desktop connector use the MCP App.
 const browserOnly = process.argv.includes("--browser");
 const openTool = browserOnly ? "open_screen_in_browser" : "open_screen";
 
@@ -350,14 +349,14 @@ if (host === "codex" && !browserOnly) {
   description: openingCanvas(host, browserOnly),
   inputSchema: {
     screenId: screenId.optional(),
-    openBrowser: z.boolean().optional().describe(browserOnly ? "Launch the system browser instead of returning the URL for your in-app browser" : "Launch the system browser when the embedded view is unavailable or a browser is requested"),
+    ...(host === "codex" ? {} : { openBrowser: z.boolean().optional().describe(browserOnly ? "Launch the system browser instead of returning the URL for your in-app browser" : "Launch the system browser when the embedded view is unavailable or a browser is requested") }),
   },
   ...(browserOnly ? {} : appMeta),
 }, async ({ screenId, openBrowser }) => {
   const s = await service();
   if (screenId !== undefined) await s.read(screenId);
   const url = screenId === undefined ? reg!.canvasOrigin : `${reg!.canvasOrigin}/s/${screenId}`;
-  if (openBrowser) {
+  if (host !== "codex" && openBrowser) {
     const launcher = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
     const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
     try { await promisify(execFile)(launcher, args, { timeout: 5000 }); }

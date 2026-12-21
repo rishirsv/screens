@@ -6,8 +6,10 @@
       "command": "npx",
       "args": [
         "-y",
-        "@rishirsv/screens@0.1.30",
-        "mcp"
+        "@rishirsv/screens@0.1.34",
+        "mcp",
+        "--host",
+        "codex"
       ]
     }
   }

@@ -109,11 +109,13 @@ try {
   const after = await tool(claude, "get_screen", { screenId: created.id });
   assert.deepEqual(after, before, "Screen did not survive the service restart");
 
-  // The plugins run in browser mode on both hosts: no MCP App view, only the local URL for the in-app browser.
+  // Claude Code uses browser mode. Codex can still request it explicitly.
   for (const host of ["claude", "codex"]) {
     const browserMode = await connect(host, "--browser");
     assert(!browserMode.tools.some((t) => t.name === "open_screen" || t.name === "_screens_call"));
-    assert(!browserMode.tools.find((t) => t.name === "open_screen_in_browser")?._meta?.ui);
+    const opener = browserMode.tools.find((t) => t.name === "open_screen_in_browser");
+    assert(!opener._meta?.ui);
+    assert.equal("openBrowser" in opener.inputSchema.properties, host === "claude");
     assert.equal((await tool(browserMode.client, "open_screen_in_browser", { screenId: created.id })).url, opened.url);
   }
 
@@ -125,7 +127,8 @@ try {
     for (const [file, host] of [["mcp.json", "codex"], [".mcp.json", "claude"]]) {
       const server = read(path.join(plugin, file)).mcpServers.screens;
       assert.equal(server.command, "npx");
-      assert.deepEqual(server.args.slice(-4), ["mcp", "--host", host, "--browser"]);
+      const args = host === "codex" ? ["mcp", "--host", "codex"] : ["mcp", "--host", "claude", "--browser"];
+      assert.deepEqual(server.args.slice(-args.length), args);
       assert(server.args.includes(local ? path.join(temp, packed.filename) : `${expected.name}@${expected.version}`));
     }
     const config = path.join(market, "desktop-test.json");
