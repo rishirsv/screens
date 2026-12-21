@@ -50,9 +50,9 @@ export async function verifyBridge(browser: Browser, home: string, screenId: str
       return answer;
     });
     const host = `<!doctype html><html><head><style>html,body,iframe{margin:0;width:100%;height:100%;border:0}</style></head><body><iframe id="app"></iframe><script>
-window.__displayRequests=[];window.__downloads=[];const app=document.getElementById('app');app.srcdoc=${JSON.stringify(app).replace(/</g, "\\u003c")};
+window.__displayRequests=[];window.__saved=[];const app=document.getElementById('app');app.srcdoc=${JSON.stringify(app).replace(/</g, "\\u003c")};
 addEventListener('message',async(e)=>{if(e.source!==app.contentWindow||!e.data||e.data.jsonrpc!=='2.0')return;const m=e.data;if(m.method==='ui/notifications/initialized'){e.source.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{screenId:${JSON.stringify(screenId)}}}},'*');return;}if(m.id===undefined||!m.method)return;
-try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26',hostCapabilities:{downloadFile:{}},hostInfo:{name:'screens-cli',version:'1'},hostContext:{displayMode:'inline',availableDisplayModes:['inline','fullscreen']}};else if(m.method==='ui/request-display-mode'){const pressed=e.userActivation?.isActive===true;window.__displayRequests.push({mode:m.params.mode,pressed});result={mode:pressed?'fullscreen':'inline'};}else if(m.method==='ui/download-file'){window.__downloads.push(...m.params.contents);result={};}else if(m.method==='tools/call')result=await __appTool(m.params.name,m.params.arguments);else throw Error('unsupported method');e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*');}catch(err){e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:String(err)}},'*');}});
+try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26',hostCapabilities:${adapterHost === "codex" ? "{downloadFile:{}}" : "{}"},hostInfo:{name:'screens-cli',version:'1'},hostContext:{displayMode:'inline',availableDisplayModes:['inline','fullscreen']}};else if(m.method==='ui/request-display-mode'){const pressed=e.userActivation?.isActive===true;window.__displayRequests.push({mode:m.params.mode,pressed});result={mode:pressed?'fullscreen':'inline'};}else if(m.method==='ui/download-file'){window.__saved.push(m.params.contents[0].resource);result={};}else if(m.method==='tools/call')result=await __appTool(m.params.name,m.params.arguments);else throw Error('unsupported method');e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*');}catch(err){e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:String(err)}},'*');}});
 </script></body></html>`;
     await page.route("https://screens.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: host }));
     await page.goto(`https://screens.test/s/${screenId}`);
@@ -91,13 +91,15 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
       return btoa(Array.from(new Uint8Array(await blob.arrayBuffer()), (b) => String.fromCharCode(b)).join(""));
     }));
     if (copied !== "800x600") throw new Error(`Copy as image put ${copied} on the clipboard, not the 2x picture`);
-    // Claude Desktop refuses clipboard writes from embedded views. The view then hands the host the same picture as a file.
+    // A host may refuse clipboard writes from embedded views. The view then hands it the same picture as a file, if it saves files.
     await appFrame.waitForFunction(() => !document.querySelector("[data-copy-image][data-state]"));
     await appFrame.evaluate(() => { navigator.clipboard.write = () => Promise.reject(new DOMException("Write permission denied.", "NotAllowedError")); });
     await appFrame.locator("[data-copy-image]").click();
-    await copyState("saved");
-    const saved = await page.evaluate(() => (window as any).__downloads as { type: string; resource: { uri: string; mimeType: string; blob: string } }[]);
-    if (saved.length !== 1 || saved[0]!.resource.uri !== "file:///Bridge%20probe.png" || pngSize(saved[0]!.resource.blob) !== "800x600") throw new Error("a refused copy did not offer the picture as a file");
+    if (adapterHost === "codex") {
+      await copyState("saved");
+      const saved = await page.evaluate(() => (window as any).__saved.splice(0) as { uri: string; mimeType: string; blob: string }[]);
+      if (saved.length !== 1 || saved[0]!.uri !== "file:///Bridge%20probe.png" || saved[0]!.mimeType !== "image/png" || pngSize(saved[0]!.blob) !== "800x600") throw new Error("a refused copy did not offer the picture as a file");
+    } else await copyState("failed");
     // Annotations are Screens UI inside the app resource, with every edit relayed through app-only tools.
     if (await appFrame.locator(".screens-comments-panel").count()) throw new Error("comments panel did not start hidden");
     const note = (await tool("add_comment", { screenId, itemId: id, x: 40, y: 40, text: "Review this spacing" })).structuredContent as { threadId: string };
@@ -160,6 +162,14 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
       const img = document.querySelector<HTMLImageElement>(`[data-item="${itemId}"] img`);
       return !!img && img.naturalWidth > 0 && img.currentSrc.startsWith("data:");
     }, image.id, { timeout: 10000 });
+    // The sandboxed view cannot download, so the host saves an export. A host that cannot is told apart before anything is built.
+    await appFrame.getByRole("button", { name: "Export", exact: true }).click();
+    if (adapterHost === "codex") {
+      await appFrame.getByRole("menuitem", { name: "Export Screen as HTML", exact: true }).click();
+      await page.waitForFunction(() => (window as any).__saved.length > 0, null, { timeout: 15000 });
+      const saved = await page.evaluate(() => (window as any).__saved[0] as { uri: string; mimeType: string; blob: string });
+      if (!saved.uri.endsWith(".zip") || saved.mimeType !== "application/zip" || !saved.blob.startsWith("UEsDB")) throw new Error(`the host was given ${saved.uri} (${saved.mimeType}), not a zip`);
+    } else await appFrame.locator(".toast").filter({ hasText: "Open the Screen in your browser" }).waitFor({ timeout: 5000 });
     // A browser tab on another Screen of this library does not redirect the embedded view lookup.
     const other = (await tool("create_screen", { title: "Browser tab" })).structuredContent as { id: string };
     const fallback = { url: `${origins[0]}/s/${other.id}` };
@@ -248,7 +258,7 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if ((await service.inspect(secret)).conns.some((c) => c.sessionId === viewSession)) throw new Error("teardown left the canvas connected");
     if (requests.length) throw new Error(`page requested local origins: ${requests.join(", ")}`);
     if ((await displayRequests()).length !== 2) throw new Error(`the view kept asking for the large view after the host granted it: ${JSON.stringify(await displayRequests())}`);
-    return { largeView: true, copyImage: true, copyFallback: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
+    return { exports: true, largeView: true, copyImage: true, copyFallback: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
   } catch (e) {
     const frame = page.frames().find((f) => f !== page.mainFrame());
     const images = await frame?.evaluate(() => [...document.querySelectorAll("[data-item]")].map((el) => { const img = el.querySelector("img"); return { id: el.getAttribute("data-item"), width: img?.naturalWidth, src: img?.currentSrc.slice(0, 30) }; })).catch(() => null);

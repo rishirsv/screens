@@ -43,6 +43,8 @@ export type PersonAction =
   | { readonly verb: "drop"; readonly files: readonly string[]; readonly at: Target }
   /** Puts one image file on the page's clipboard, then presses Mod+v. */
   | { readonly verb: "paste"; readonly file: string }
+  /** Clicks a target that downloads a file, and reads the file. `last` describes it. */
+  | { readonly verb: "download"; readonly target: Target }
   | { readonly verb: "inside"; readonly ref: Ref; readonly act: { readonly kind: "click"; readonly selector: string } | { readonly kind: "type"; readonly selector: string; readonly text: string } | { readonly kind: "text"; readonly selector: string | null } };
 
 /** out:NAME is a path in the session's out/ folder; fixture-file:NAME writes a built-in file there and passes its path. */
@@ -246,6 +248,7 @@ export const VERBS: Readonly<Record<string, Verb>> = {
     return person(c, { verb: "drop", files: c.words.slice(0, i), at: parseTarget(c.words[i + 1]!) });
   } },
   paste: { group: "person", summary: "paste FILE   (an image on the clipboard, then Mod+v)", parse: (c) => person(c, { verb: "paste", file: c.words[0] ?? usage("paste needs a file") }) },
+  download: { group: "person", summary: "download T   (clicks it and reads the file it saves: last.name, type, bytes, entries, pages, text)", parse: (c) => person(c, { verb: "download", target: parseTarget(c.words[0] ?? usage("download needs a target")) }) },
   inside: { group: "person", summary: "inside @A click SEL | type SEL TEXT | text [SEL]   (in the snapshot's own page)", parse: (c) => {
     const r = ref(c.words[0] ?? usage("inside needs @item")), k = c.words[1];
     if (k === "click") return person(c, { verb: "inside", ref: r, act: { kind: "click", selector: c.words[2] ?? usage("inside click needs a selector") } });

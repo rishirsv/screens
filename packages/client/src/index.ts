@@ -1,13 +1,13 @@
 // Domain client for the local service. Used by the canvas (browser), the MCP adapter and the CLI (Node).
 // Owns the committed document, the pending-operation ledger and operation outcomes for one Screen.
 
-import { applyChanges, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type Operation, type OperationError, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
-import { CHUNK_BYTES, PROTOCOL_VERSION, archiveFiles, contentVersionOf, encodeArchive, encodeChunk, isArchive, splitArchive, type ClientMessage, type Fault, type ImportOutcome, type LibraryOpenResult, type MediaSearchResult, type OpenResult, type OtherParticipant, type Outcome, type Participant, type PosterAnswer, type MontageAnswer, type PresencePatch, type ScreenSummary, type ServerMessage, type ServiceInspection, type SnapshotCheck, type ViewCommand, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
+import { applyChanges, type ExportFormat, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type Operation, type OperationError, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
+import { CHUNK_BYTES, PROTOCOL_VERSION, archiveFiles, contentVersionOf, encodeArchive, encodeChunk, isArchive, splitArchive, type ClientMessage, type ExportAnswer, type Fault, type ImportOutcome, type LibraryOpenResult, type MediaSearchResult, type OpenResult, type OtherParticipant, type Outcome, type Participant, type PosterAnswer, type MontageAnswer, type PresencePatch, type ScreenSummary, type ServerMessage, type ServiceInspection, type SnapshotCheck, type ViewCommand, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
 import { openingRequest } from "./diagnostics.ts";
 
 export { observeOpeningRequests, openingRequest, setOpeningTraceSink, submitOpeningTrace, type RequestObservation } from "./diagnostics.ts";
 
-export type { Outcome, Participant, PresencePatch, OtherParticipant, PosterAnswer, MontageAnswer, ImportOutcome, ScreenSummary, ViewCommand, ViewCommandOutcome, ViewContext, Fault, ServiceInspection, SnapshotCheck, MediaSearchResult };
+export type { ExportAnswer, Outcome, Participant, PresencePatch, OtherParticipant, PosterAnswer, MontageAnswer, ImportOutcome, ScreenSummary, ViewCommand, ViewCommandOutcome, ViewContext, Fault, ServiceInspection, SnapshotCheck, MediaSearchResult };
 export { contentVersionOf, isArchive };
 export { DRAFT_MAX_CHARS, PRESENCE_IDLE_MS, PRESENCE_INCOMING_MS, PRESENCE_STATUS_MS } from "@screens/protocol";
 /** Broadcasts a connection receives for the Screens it has open. */
@@ -44,7 +44,7 @@ export interface ScreenClient {
   /** A design drawn at 2x as a PNG, for Copy as image. Rejects when the design has moved on from this version. */
   still(itemId: string, contentVersion: string): Promise<Uint8Array>;
   /** Hands the person a file through the host that embeds this view. False when there is no such host or it refuses. */
-  saveFile(name: string, mediaType: string, bytes: Uint8Array): Promise<boolean>;
+  saveFile(name: string, bytes: Uint8Array): Promise<boolean>;
   readonly screenId: ScreenId;
   get(): ScreenState;
   subscribe(cb: () => void): () => void;
@@ -109,6 +109,12 @@ export interface Service {
   /** An object's picture for its current content (rendered if needed), optionally cropped to pieces. */
   poster(screenId: ScreenId, itemId: string, pieces?: readonly string[], contentVersion?: string, size?: string): Promise<PosterAnswer>;
   /** An overview of the Screen, or of rect in world units, composed from stored pictures. */
+  /** Builds a PNG, HTML or PDF download of the Screen, or of itemIds. The page then fetches /export/<id>, or saveExport hands it to the host. */
+  buildExport(screenId: ScreenId, format: ExportFormat, itemIds?: readonly ItemId[]): Promise<ExportAnswer>;
+  /** "page": the canvas page can download by itself. "host": an MCP host saves files for its view. "none": it does not. */
+  readonly downloads: "page" | "host" | "none";
+  /** Host views only. False when the person or the host declined. */
+  saveExport(file: ExportAnswer): Promise<boolean>;
   montage(screenId: ScreenId, o?: { readonly rect?: Rect; readonly maxSize?: number; readonly labels?: boolean }): Promise<MontageAnswer>;
   readContext(screenId: ScreenId, lane?: string, app?: boolean): Promise<{ view: (ViewContext & { sessionId: string }) | null; open: boolean; others: readonly OtherParticipant[] }>;
   /** The Screens open in canvases, most recently active first. */
@@ -151,8 +157,8 @@ export interface ServiceTransport {
   request<T>(message: RequestBody): Promise<T>;
   post(message: ClientMessage): void;
   sendChunk(hash: string, size: number, offset: number, bytes: Uint8Array): Promise<{ held: number }>;
-  /** MCP App hosts only: the page cannot download files itself. */
-  saveFile?(name: string, mediaType: string, bytes: Uint8Array): Promise<boolean>;
+  /** App views: asks the host to save a file, given as bytes or base64. null when the host cannot. */
+  readonly saveFile?: ((name: string, file: string | Uint8Array) => Promise<boolean>) | null;
   onEvent(cb: (message: ServerMessage) => void): () => void;
   onConnection(cb: (connected: boolean) => void): () => void;
   close(): void;
@@ -326,6 +332,9 @@ export function connectService(transport: ServiceTransport): Service {
     },
     contentSizes: (hashes) => request({ t: "contentSizes", hashes }),
     readContent,
+    buildExport: (screenId, format, itemIds) => request<ExportAnswer>({ t: "export", screenId, format, ...(itemIds ? { itemIds } : {}) }),
+    get downloads() { return transport.kind === "websocket" ? "page" : transport.saveFile ? "host" : "none"; },
+    saveExport: async (file) => transport.saveFile ? transport.saveFile(file.name, await request<string>({ t: "readExport", id: file.id })) : false,
     montage: (screenId, o = {}) => request<MontageAnswer>({ t: "montage", screenId, ...o }),
     poster: (screenId, itemId, pieces, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, size, ...(pieces?.length ? { pieces } : {}), ...(contentVersion ? { contentVersion } : {}) }),
     readContext: (screenId, lane, app) => request({ t: "readContext", screenId, ...(lane ? { lane } : {}), ...(app !== undefined ? { app } : {}) }),
@@ -462,7 +471,7 @@ export function connectService(transport: ServiceTransport): Service {
     return {
       screenId, transportKind: transport.kind, readContent: service.readContent,
       still: async (itemId, contentVersion) => base64ToBytes(await request<string>({ t: "still", screenId, itemId, contentVersion })),
-      saveFile: async (name, mediaType, bytes) => (await transport.saveFile?.(name, mediaType, bytes)) ?? false,
+      saveFile: async (name, bytes) => (await transport.saveFile?.(name, bytes)) ?? false,
       poster: (itemId, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, contentVersion, size }),
       get: () => state,
       subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },

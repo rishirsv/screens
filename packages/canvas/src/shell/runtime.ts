@@ -164,7 +164,7 @@ export class CanvasRuntime {
     write().then(() => this.setCopy(id, "copied"), async (e: unknown) => {
       if (this.client.transportKind !== "app" || !(e instanceof DOMException) || e.name !== "NotAllowedError") throw e;
       const name = `${it.title.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Design"}.png`;
-      const saved = await this.client.saveFile(name, "image/png", new Uint8Array(await (await png).arrayBuffer()));
+      const saved = await this.client.saveFile(name, new Uint8Array(await (await png).arrayBuffer()));
       this.setCopy(id, saved ? "saved" : "failed");
     }).catch(() => this.setCopy(id, "failed"));
     if (!this.env.reducedMotion) flyToButton(this.stage?.querySelector<HTMLElement>(`[data-item="${CSS.escape(itemId)}"] .frame-surface`) ?? null);

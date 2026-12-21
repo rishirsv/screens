@@ -44,6 +44,7 @@ Each feature file has an H1 and one paragraph, then four H2 sections in this ord
 - [Restart and security](./restart-security.md): persistence, reconnect, crash, lost results, token, Host, Origin and frame capability.
 - [Snapshot frame isolation](./snapshot-frame-isolation.md): sandboxed `srcdoc` child, CSP, no network. Covers the real path and frame-probe.
 - [Files](./files.md): resumable, checksummed uploads; export and import with the same IDs; refusals.
+- [Export and downloads](./export.md): PNG, HTML and PDF downloads of a selection or a whole Screen.
 - [Image drop and paste](./image-drop.md): images dropped or pasted onto the canvas become reference images.
 - [Keyboard](./keyboard.md): keyboard paths for every canvas action, Cmd and trackpad-pinch zoom direction, and opening a Screen from the library keyboard.
 - [Presentations and Documents](./pages.md): Screens whose items are ordered pages: agent tools with index, scroll, grid reorder, Present, library rows, page-size posters.

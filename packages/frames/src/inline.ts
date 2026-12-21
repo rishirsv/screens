@@ -15,9 +15,9 @@ const base64 = (bytes: Uint8Array): string => {
   return btoa(s);
 };
 
-export const HOST_CSP = (canvasOrigin: string): string =>
-  `default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; ` +
-  `font-src data:; media-src data:; worker-src 'none'; frame-ancestors ${canvasOrigin}`;
+const PAGE_CSP = `default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; ` +
+  `font-src data:; media-src data:; worker-src 'none'`;
+export const HOST_CSP = (canvasOrigin: string): string => `${PAGE_CSP}; frame-ancestors ${canvasOrigin}`;
 
 export interface InlineResult { readonly html: string; readonly diagnostics: readonly string[]; readonly bytes: number }
 
@@ -30,6 +30,32 @@ const CSS = /\.css$/i;
 
 /** Pure given `read`. Unresolvable references become diagnostics, never network URLs. */
 export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
+  const b = build(entry, manifest, read);
+  const head = `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script><script>${CHILD_BRIDGE}</script>${HIDDEN_RULE}`;
+  // Not <header>: a page may leave out <head> and still have one of those.
+  const tag = /<head(?:\s[^>]*)?>/i;
+  return result(tag.test(b.html) ? b.html.replace(tag, (h) => h + head) : head + b.html, b.diagnostics);
+}
+
+/** The bundle as one file a person can open or send: no canvas bridge, and the canvas's rules carried in the file itself.
+ *  The design sits in a sandboxed frame, as it does on the canvas: the sandbox stops forms and opening other pages, which a
+ *  policy cannot, and the frame inherits the outer page's policy, so it cannot load or move to a network URL either.
+ *  A browser reads the charset from the first 1024 bytes. srcdoc is in standards mode without a doctype. */
+export function standalonePage(title: string, entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
+  const b = build(entry, manifest, read);
+  const imports = Object.keys(b.imports).length ? `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script>` : "";
+  // Single quotes keep the design's own markup readable in the file.
+  const srcdoc = `${imports}${HIDDEN_RULE}\n${b.html}`.replace(/&/g, "&amp;").replace(/'/g, "&#39;");
+  return result(`<!doctype html>
+<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</title><style>html,body{margin:0;height:100%;overflow:hidden}iframe{display:block;border:0;width:100%;height:100%}</style></head>
+<body><iframe sandbox="allow-scripts" srcdoc='${srcdoc}'></iframe></body></html>
+`, b.diagnostics);
+}
+
+const result = (html: string, diagnostics: readonly string[]): InlineResult => ({ html, diagnostics, bytes: new TextEncoder().encode(html).length });
+
+function build(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): { readonly html: string; readonly imports: Readonly<Record<string, string>>; readonly diagnostics: readonly string[] } {
   const diagnostics: string[] = [];
   const text = (p: string) => { const b = read(manifest[p]!.hash); if (!b) throw new Error(`missing content for ${p}`); return new TextDecoder().decode(b); };
   const resolve = (from: string, ref: string): string | null => {
@@ -89,9 +115,7 @@ export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash
 
   const imports: Record<string, string> = {};
   for (const p of Object.keys(manifest)) if (JS.test(p)) { const u = dataUrl(p); if (u) imports[`screens:/${p}`] = u; }
-  const head = `<script type="importmap">${JSON.stringify({ imports })}</script><script>${CHILD_BRIDGE}</script>${HIDDEN_RULE}`;
-  html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + head) : head + html;
-  return { html, diagnostics, bytes: new TextEncoder().encode(html).length };
+  return { html, imports, diagnostics };
 }
 
 /** Runs inside the opaque child before any snapshot script. Posts only allowlisted shapes.
