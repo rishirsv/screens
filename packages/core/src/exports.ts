@@ -7,12 +7,25 @@ import { pageOrder } from "./pages.ts";
 export type ExportFormat = "png" | "html" | "pdf";
 export const EXPORT_FORMATS: readonly ExportFormat[] = ["png", "html", "pdf"];
 
-const NAME_MAX = 80;
+/** File systems allow 255 bytes a name. STEM_MAX_BYTES leaves room for a page number, a repeat number and an extension. */
+const NAME_MAX = 80, STEM_MAX_BYTES = 200;
+
+/** The longest start of `s` within both limits, never splitting a character's code point. */
+function clip(s: string): string {
+  let out = "", chars = 0, bytes = 0;
+  for (const c of s) {
+    const cp = c.codePointAt(0)!;
+    bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (++chars > NAME_MAX || bytes > STEM_MAX_BYTES) break;
+    out += c;
+  }
+  return out;
+}
 
 /** A title as a file name that macOS, Windows and Linux all accept, without an extension. */
 export function fileStem(title: string): string {
   const s = title.replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "");
-  const cut = [...s].slice(0, NAME_MAX).join("").replace(/[. ]+$/, "");
+  const cut = clip(s).replace(/[. ]+$/, "");
   // Windows reserves these names with any extension.
   return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(cut) ? `${cut}_` : cut || "Untitled";
 }
