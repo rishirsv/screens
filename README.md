@@ -54,6 +54,12 @@ Select a Screen in the Library and choose **Explorations** to start or open a re
 
 When you choose a design, select it and use **Exploration** → **Copy selection to** the original Screen. Copies appear beside the originals or as new pages. You can undo the copy in one step.
 
+## Export
+
+Choose **Export** beside the Screen name to download designs as PNG or HTML. With designs selected, you can export only those. Presentations and Documents also export as PDF, one page per slide. Several files download as a `.zip`.
+
+To move a Screen to another library, ask your agent to export it, then import the file there.
+
 ## Local data
 
 Screens stores its library in `~/.screens`. Set `SCREENS_HOME` to use another folder. Your agent provider may receive prompts, tool calls, and results.

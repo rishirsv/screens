@@ -12,7 +12,7 @@ import path from "node:path";
 import type http from "node:http";
 import type { AssetManifest } from "@screens/core";
 
-export { HOST_CSP, inlineBundle, CHILD_BRIDGE, type InlineResult } from "./inline.ts";
+export { HOST_CSP, inlineBundle, standalonePage, CHILD_BRIDGE, type InlineResult } from "./inline.ts";
 import { HOST_CSP, inlineBundle, type InlineResult } from "./inline.ts";
 
 /** The host page response the canvas loads. The frame server and the validator both serve exactly this. */

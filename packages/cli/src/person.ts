@@ -4,6 +4,7 @@
 
 import type { CDPSession, Frame, Page } from "playwright-core";
 import type { Located, TargetSpec } from "../../canvas/src/shell/testHook.ts";
+import { imageInfo } from "@screens/core";
 import { PENCIL_COLORS } from "../../canvas/src/engine/index.ts";
 import type { Destination, Mods, PersonAction, Point, Target } from "./script.ts";
 
@@ -240,6 +241,12 @@ export async function act(v: PersonView, a: PersonAction): Promise<{ readonly no
     }
     case "drop": await dropFiles(v, a.files.map(v.file), await locate(v, a.at)); return { note: `${a.files.length} file(s)` };
     case "paste": await pasteFile(v, v.file(a.file)); return {};
+    case "download": {
+      const p = await locate(v, a.target);
+      const [d] = await Promise.all([v.page.waitForEvent("download", { timeout: 60_000 }), m.click(p.x, p.y)]);
+      const data = describeDownload(d.suggestedFilename(), (await import("node:fs")).readFileSync(await d.path()));
+      return { data, note: `${data.name} ${data.bytes} bytes` };
+    }
     case "inside": {
       const r = v.resolve(a.ref.name);
       const f = await snapshotFrame(v, r.id);
@@ -249,6 +256,23 @@ export async function act(v: PersonView, a: PersonAction): Promise<{ readonly no
       return { data: text, note: JSON.stringify(text.length > 200 ? text.slice(0, 200) + "…" : text) };
     }
   }
+}
+
+/** What an expect can check about a saved file, read from its bytes. Entries of a .zip come from its central directory. */
+function describeDownload(name: string, b: Buffer) {
+  const type = b.subarray(0, 4).toString("latin1") === "PK\x03\x04" ? "zip" : b.subarray(0, 5).toString("latin1") === "%PDF-" ? "pdf" : imageInfo(b)?.mediaType ?? "text";
+  const entries: { name: string; bytes: number }[] = [];
+  if (type === "zip") {
+    const end = b.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+    for (let at = b.readUInt32LE(end + 16), n = b.readUInt16LE(end + 10); n > 0; n--) {
+      const len = b.readUInt16LE(at + 28);
+      entries.push({ name: b.subarray(at + 46, at + 46 + len).toString("utf8"), bytes: b.readUInt32LE(at + 24) });
+      at += 46 + len + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32);
+    }
+  }
+  const size = imageInfo(b);
+  return { name, type, bytes: b.length, entries, pages: type === "pdf" ? (b.toString("latin1").match(/\/Type\s*\/Page\b/g) ?? []).length : 0,
+    width: size?.width ?? 0, height: size?.height ?? 0, text: type === "text" ? b.toString("utf8") : "" };
 }
 
 function interpolate(a: Point, b: Point, n: number): Point[] {

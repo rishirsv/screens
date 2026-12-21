@@ -15,9 +15,9 @@ const base64 = (bytes: Uint8Array): string => {
   return btoa(s);
 };
 
-export const HOST_CSP = (canvasOrigin: string): string =>
-  `default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; ` +
-  `font-src data:; media-src data:; worker-src 'none'; frame-ancestors ${canvasOrigin}`;
+const PAGE_CSP = `default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data:; ` +
+  `font-src data:; media-src data:; worker-src 'none'`;
+export const HOST_CSP = (canvasOrigin: string): string => `${PAGE_CSP}; frame-ancestors ${canvasOrigin}`;
 
 export interface InlineResult { readonly html: string; readonly diagnostics: readonly string[]; readonly bytes: number }
 
@@ -26,6 +26,20 @@ const CSS = /\.css$/i;
 
 /** Pure given `read`. Unresolvable references become diagnostics, never network URLs. */
 export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
+  return build(entry, manifest, read, (imports) => `<script type="importmap">${JSON.stringify({ imports })}</script><script>${CHILD_BRIDGE}</script>${HIDDEN_RULE}`);
+}
+
+/** The bundle as one file a person can open or send: no canvas bridge, and the canvas's rules carried in the page itself.
+ *  The charset comes first because a browser reads it from the first 1024 bytes of a file, and the doctype because only
+ *  srcdoc is always in standards mode. */
+export function standalonePage(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
+  const r = build(entry, manifest, read, (imports) => `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">` +
+    `${Object.keys(imports).length ? `<script type="importmap">${JSON.stringify({ imports })}</script>` : ""}${HIDDEN_RULE}`);
+  const html = `<!doctype html>\n${r.html.replace(/<!doctype[^>]*>\s*/i, "")}`;
+  return { ...r, html, bytes: new TextEncoder().encode(html).length };
+}
+
+function build(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null, headOf: (imports: Readonly<Record<string, string>>) => string): InlineResult {
   const diagnostics: string[] = [];
   const text = (p: string) => { const b = read(manifest[p]!.hash); if (!b) throw new Error(`missing content for ${p}`); return new TextDecoder().decode(b); };
   const resolve = (from: string, ref: string): string | null => {
@@ -85,7 +99,7 @@ export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash
 
   const imports: Record<string, string> = {};
   for (const p of Object.keys(manifest)) if (JS.test(p)) { const u = dataUrl(p); if (u) imports[`screens:/${p}`] = u; }
-  const head = `<script type="importmap">${JSON.stringify({ imports })}</script><script>${CHILD_BRIDGE}</script>${HIDDEN_RULE}`;
+  const head = headOf(imports);
   html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + head) : head + html;
   return { html, diagnostics, bytes: new TextEncoder().encode(html).length };
 }
