@@ -38,6 +38,11 @@ click @A.title
 click ui:Export
 download "ui:Export selection as HTML"
 expect last.name=Styled.html last.text~=charset last.text~=default-src last.text~=data:text/css last.text~=Café last.bytes<1000
+add_object title=Headless files='[{"path":"index.html","content":"<body><header>Top</header></body>"}]' x=600 y=0 as=@B
+click @B.title
+click ui:Export
+download "ui:Export selection as HTML"
+expect last.text~=default-src "last.text~=>Top</header>"
 ```
 
 ```screens id=download-pdf

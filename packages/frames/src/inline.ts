@@ -26,20 +26,26 @@ const CSS = /\.css$/i;
 
 /** Pure given `read`. Unresolvable references become diagnostics, never network URLs. */
 export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
-  return build(entry, manifest, read, (imports) => `<script type="importmap">${JSON.stringify({ imports })}</script><script>${CHILD_BRIDGE}</script>${HIDDEN_RULE}`);
+  const b = build(entry, manifest, read);
+  const head = `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script><script>${CHILD_BRIDGE}</script>${HIDDEN_RULE}`;
+  // Not <header>: a page may leave out <head> and still have one of those.
+  const tag = /<head(?:\s[^>]*)?>/i;
+  return result(tag.test(b.html) ? b.html.replace(tag, (h) => h + head) : head + b.html, b.diagnostics);
 }
 
 /** The bundle as one file a person can open or send: no canvas bridge, and the canvas's rules carried in the page itself.
- *  The charset comes first because a browser reads it from the first 1024 bytes of a file, and the doctype because only
- *  srcdoc is always in standards mode. */
+ *  Everything added goes before the page's own markup, so the parser puts it in the document head whatever the page looks
+ *  like: a policy anywhere else is ignored. The page's own <html> attributes still apply, and its doctype is redundant.
+ *  A browser reads the charset from the first 1024 bytes, and only srcdoc is in standards mode without a doctype. */
 export function standalonePage(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
-  const r = build(entry, manifest, read, (imports) => `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">` +
-    `${Object.keys(imports).length ? `<script type="importmap">${JSON.stringify({ imports })}</script>` : ""}${HIDDEN_RULE}`);
-  const html = `<!doctype html>\n${r.html.replace(/<!doctype[^>]*>\s*/i, "")}`;
-  return { ...r, html, bytes: new TextEncoder().encode(html).length };
+  const b = build(entry, manifest, read);
+  const imports = Object.keys(b.imports).length ? `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script>` : "";
+  return result(`<!doctype html>\n<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">${imports}${HIDDEN_RULE}\n${b.html}`, b.diagnostics);
 }
 
-function build(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null, headOf: (imports: Readonly<Record<string, string>>) => string): InlineResult {
+const result = (html: string, diagnostics: readonly string[]): InlineResult => ({ html, diagnostics, bytes: new TextEncoder().encode(html).length });
+
+function build(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): { readonly html: string; readonly imports: Readonly<Record<string, string>>; readonly diagnostics: readonly string[] } {
   const diagnostics: string[] = [];
   const text = (p: string) => { const b = read(manifest[p]!.hash); if (!b) throw new Error(`missing content for ${p}`); return new TextDecoder().decode(b); };
   const resolve = (from: string, ref: string): string | null => {
@@ -99,9 +105,7 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
 
   const imports: Record<string, string> = {};
   for (const p of Object.keys(manifest)) if (JS.test(p)) { const u = dataUrl(p); if (u) imports[`screens:/${p}`] = u; }
-  const head = headOf(imports);
-  html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + head) : head + html;
-  return { html, diagnostics, bytes: new TextEncoder().encode(html).length };
+  return { html, imports, diagnostics };
 }
 
 /** Runs inside the opaque child before any snapshot script. Posts only allowlisted shapes.
