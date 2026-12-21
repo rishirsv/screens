@@ -6,7 +6,7 @@ The Export button beside the Screen name saves the selected designs, or the whol
 
 - `download-png`: a selected design saves as a 2x PNG named after it; the whole canvas saves as a `.zip` with one uniquely named PNG per item.
 - `download-image`: a JPEG saves as a PNG at its own size, whatever size it has on the canvas.
-- `download-html`: a design saves as one HTML file that carries its assets, its charset and the canvas's no-network rule, without the canvas's own script.
+- `download-html`: a design saves as one HTML file that carries its assets, its charset, the canvas's no-network rule and its sandbox, without the canvas's own script. Links and forms that leave the page do nothing, as on the canvas.
 - `download-pdf`: a Presentation saves as a PDF with one page per slide, in order; a selection saves only those slides; a canvas offers no PDF.
 - `download-names`: pages are numbered in reading order, and characters that file systems refuse are replaced.
 - `download-failure`: when a design cannot be drawn, nothing downloads and the toast names the design.
@@ -46,7 +46,7 @@ add_object title=Styled files='[{"path":"index.html","content":"<!DOCTYPE html><
 click @A.title
 click ui:Export
 download "ui:Export selection as HTML"
-expect last.name=Styled.html last.text~=charset last.text~=default-src last.text~=data:text/css last.text~=Café last.bytes<1000
+expect last.name=Styled.html last.text~=charset last.text~=default-src last.text~=data:text/css last.text~=Café "last.text~=sandbox=\"allow-scripts\" srcdoc" last.bytes<1500
 add_object title=Headless files='[{"path":"index.html","content":"<body><header>Top</header></body>"}]' x=600 y=0 as=@B
 click @B.title
 click ui:Export

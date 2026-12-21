@@ -47,7 +47,7 @@ export function createExports(o: { readonly read: (hash: string) => Uint8Array |
 
   function html(it: CanvasItem): Uint8Array {
     const p = pageOf(it);
-    return Buffer.from(standalonePage(p.entry, p.manifest, p.read).html, "utf8");
+    return Buffer.from(standalonePage(it.title, p.entry, p.manifest, p.read).html, "utf8");
   }
 
   return {

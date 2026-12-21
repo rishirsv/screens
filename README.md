@@ -56,7 +56,7 @@ When you choose a design, select it and use **Exploration** → **Copy selection
 
 ## Export
 
-Choose **Export** beside the Screen name to download designs as PNG or HTML. With designs selected, you can export only those. Presentations and Documents also export as PDF, one page per slide. Several files download as a `.zip`.
+Choose **Export** beside the Screen name to download designs as PNG or HTML. With designs selected, you can export only those. Presentations and Documents also export as PDF, one page per slide. HTML downloads work offline, and links to other sites in them do nothing. Several files download as a `.zip`.
 
 To move a Screen to another library, ask your agent to export it, then import the file there.
 

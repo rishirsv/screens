@@ -33,14 +33,20 @@ export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash
   return result(tag.test(b.html) ? b.html.replace(tag, (h) => h + head) : head + b.html, b.diagnostics);
 }
 
-/** The bundle as one file a person can open or send: no canvas bridge, and the canvas's rules carried in the page itself.
- *  Everything added goes before the page's own markup, so the parser puts it in the document head whatever the page looks
- *  like: a policy anywhere else is ignored. The page's own <html> attributes still apply, and its doctype is redundant.
- *  A browser reads the charset from the first 1024 bytes, and only srcdoc is in standards mode without a doctype. */
-export function standalonePage(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
+/** The bundle as one file a person can open or send: no canvas bridge, and the canvas's rules carried in the file itself.
+ *  The design sits in a sandboxed frame, as it does on the canvas: the sandbox stops forms and opening other pages, which a
+ *  policy cannot, and the frame inherits the outer page's policy, so it cannot load or move to a network URL either.
+ *  A browser reads the charset from the first 1024 bytes. srcdoc is in standards mode without a doctype. */
+export function standalonePage(title: string, entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
   const b = build(entry, manifest, read);
   const imports = Object.keys(b.imports).length ? `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script>` : "";
-  return result(`<!doctype html>\n<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">${imports}${HIDDEN_RULE}\n${b.html}`, b.diagnostics);
+  // Single quotes keep the design's own markup readable in the file.
+  const srcdoc = `${imports}${HIDDEN_RULE}\n${b.html}`.replace(/&/g, "&amp;").replace(/'/g, "&#39;");
+  return result(`<!doctype html>
+<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</title><style>html,body{margin:0;height:100%;overflow:hidden}iframe{display:block;border:0;width:100%;height:100%}</style></head>
+<body><iframe sandbox="allow-scripts" srcdoc='${srcdoc}'></iframe></body></html>
+`, b.diagnostics);
 }
 
 const result = (html: string, diagnostics: readonly string[]): InlineResult => ({ html, diagnostics, bytes: new TextEncoder().encode(html).length });
