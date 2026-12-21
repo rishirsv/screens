@@ -4,8 +4,9 @@ import type { ScreenClient } from "@screens/client";
 import { inlineBundle, HOST_CSP } from "@screens/frames/inline";
 import { appImageCache, appSrcdocCache, imageDataUrl } from "./content.tsx";
 import { opening } from "./opening.ts";
+import { readItems, writeItems } from "./clipboard.ts";
 import {
-  HANDLES, PENCIL_COLORS, PRESENT_KEYS, PRESENT_PRELOAD, boundsOf, copyableItem, nextItem, PENCIL_SIZES, TOOLS, policyOf, presentFrame, presentIndex, presentThread, renderDocOf, slotBar, strokeBounds, strokePath,
+  HANDLES, PENCIL_COLORS, PRESENT_KEYS, PRESENT_PRELOAD, boundsOf, copyableItem, nextItem, PENCIL_SIZES, TOOLS, policyOf, presentFrame, presentIndex, presentThread, renderDocOf, selectedIds, slotBar, strokeBounds, strokePath,
   type DisplayItem, type DisplayStroke, type FramePresentation, type PagesView, type ViewState,
 } from "../engine/index.ts";
 import { CanvasRuntime, hitTargetOf, isControl, isEditable, safeStore } from "./runtime.ts";
@@ -20,7 +21,10 @@ import { PresenceLayer, PresenceOverlay, PresenceRoster } from "./Presence.tsx";
 
 /** onRuntime hands the runtime to the bench or the dev test hook. Nothing else reaches it. */
 /** leading and trailing are the library shell's controls, placed around the back button and the Screen name. */
-export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: { client: ScreenClient; viewId: string; onRuntime?: (rt: CanvasRuntime) => void; leading?: ReactNode; trailing?: ReactNode }) {
+export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onShortcuts, onNotice }: { client: ScreenClient; viewId: string; onRuntime?: (rt: CanvasRuntime) => void; leading?: ReactNode; trailing?: ReactNode;
+  onShortcuts?: () => void; onNotice?: (text: string) => void }) {
+  const shell = useRef({ onShortcuts, onNotice });
+  shell.current = { onShortcuts, onNotice };
   const [rt] = useState(() => new CanvasRuntime(client, viewId));
   useEffect(() => { onRuntime?.(rt); return () => rt.dispose(); }, [rt]);
   useSyncExternalStore((cb) => rt.subscribe(cb), () => rt.uiVersion);
@@ -57,7 +61,10 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
       const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
       rt.dispatch({ type: "wheel", dx: e.deltaX * k, dy: e.deltaY * k, zoom: e.metaKey ? "cmd" : e.ctrlKey ? "pinch" : "none", client: local(e) });
     };
+    // An open dialog keeps every key and clipboard action, even after a click on its text leaves focus on the body.
+    const modal = () => document.querySelector("dialog[open]") !== null;
     const key = (e: KeyboardEvent) => {
+      if (modal()) return;
       // Annotation surfaces own their navigation and editing keys; Escape still reaches the canvas close chain.
       if (e.key !== "Escape" && (e.target as Element).closest?.(".screens-comments-panel, .screens-comment-popover")) return;
       const editable = isEditable(e.target), control = !editable && isControl(e.target);
@@ -65,8 +72,11 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
       // Tab walks the items, then lets the browser move focus on to the toolbar, so focus is never trapped.
       const tab = e.key === "Tab" && !mod && !control && nextItem(rt.view, rt.doc(), e.shiftKey) !== null;
       const presentKey = !control && rt.view.pages.view === "present" && rt.doc().layout !== "canvas" && e.key in PRESENT_KEYS;
-      if (!editable && (presentKey || ((e.code === "ShiftLeft" || e.code === "ShiftRight") && !control) || tab || (arrow && !control) || (mod && (["=", "+", "-", "0", "1", "z", "Z", "a"].includes(e.key) || (e.shiftKey && e.code === "KeyC") || e.code === "BracketLeft" || e.code === "BracketRight")) || ((e.key === "Backspace" || e.key === "Delete") && !mod))) e.preventDefault();
-      if (e.repeat && (e.code === "ShiftLeft" || e.code === "ShiftRight")) return;
+      const duplicate = mod && !e.shiftKey && e.key.toLowerCase() === "d";
+      if (!editable && (presentKey || ((e.code === "ShiftLeft" || e.code === "ShiftRight") && !control) || tab || (arrow && !control) || (mod && (["=", "+", "-", "0", "1", "z", "Z", "a"].includes(e.key) || duplicate || (e.shiftKey && e.code === "KeyC") || e.code === "BracketLeft" || e.code === "BracketRight")) || ((e.key === "Backspace" || e.key === "Delete") && !mod))) e.preventDefault();
+      // A held Mod+D makes one copy, not one per key repeat.
+      if (e.repeat && (duplicate || e.code === "ShiftLeft" || e.code === "ShiftRight")) return;
+      if (e.key === "?" && !mod && !editable && rt.view.pages.view !== "present" && shell.current.onShortcuts) { shell.current.onShortcuts(); return; }
       rt.dispatch({ type: "key-down", key: e.key, code: e.code, mod, shift: e.shiftKey, editable, control });
     };
     // A mouse click on a toolbar button leaves keyboard focus on the canvas, so Shift and the arrows keep working.
@@ -85,8 +95,43 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
       e.preventDefault(); depth = 0; stage.removeAttribute("data-files-over");
       if (stage.contains(e.target as Node) && hitTargetOf(e.target) !== "excluded") void rt.dropImages([...e.dataTransfer!.files], local(e));
     };
+    // A right-click, a Control-click on a Mac, or the menu key, which acts on the selection.
+    const menu = (e: MouseEvent) => {
+      if (!rt.onMenu || rt.view.pages.view === "present") return;
+      const sel = selectedIds(rt.view), byKey = (e as PointerEvent).pointerId === -1;
+      let target = hitTargetOf(e.target), at = { x: e.clientX, y: e.clientY };
+      if (byKey && target !== "excluded" && sel.length) {
+        target = { kind: "item", itemId: sel[0]!, part: "surface" };
+        const r = stage.querySelector(`[data-item="${CSS.escape(sel[0]!)}"]`)?.getBoundingClientRect();
+        if (r) at = { x: Math.max(0, r.left), y: Math.max(0, r.top) };
+      }
+      if (target === "excluded" || target.kind === "thread") return;
+      e.preventDefault();
+      if (document.activeElement !== stage) stage.focus({ preventScroll: true });
+      rt.dispatch({ type: "command", command: { kind: "menu-target", target } });
+      rt.onMenu(target, at);
+    };
+    stage.addEventListener("contextmenu", menu);
+    // Selected text keeps the browser's own copy.
+    const copy = (e: ClipboardEvent) => {
+      if (modal() || isEditable(e.target) || !e.clipboardData || getSelection()?.isCollapsed === false || rt.view.pages.view === "present") return;
+      const its = selectedIds(rt.view).map((id) => rt.doc().byId.get(id)).filter((it) => !!it && !it.removing);
+      if (!its.length) return;
+      e.preventDefault();
+      writeItems(e.clipboardData, { screenId: client.screenId, itemIds: its.map((it) => it!.id) }, its.map((it) => it!.title));
+    };
+    addEventListener("copy", copy);
     const paste = (e: ClipboardEvent) => {
-      if (isEditable(e.target) || !e.clipboardData?.files.length) return;
+      if (modal() || isEditable(e.target)) return;
+      const items = readItems(e.clipboardData);
+      if (items) {
+        e.preventDefault();
+        if (items.screenId !== client.screenId) shell.current.onNotice?.("Copied designs paste only into their own Screen");
+        else if (!items.itemIds.some((id) => rt.doc().byId.has(id))) shell.current.onNotice?.("The copied designs were deleted");
+        else rt.dispatch({ type: "command", command: { kind: "paste-items", itemIds: items.itemIds } });
+        return;
+      }
+      if (!e.clipboardData?.files.length) return;
       e.preventDefault();
       void rt.dropImages([...e.clipboardData.files], null);
     };
@@ -107,7 +152,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
     addEventListener("mousedown", keepFocus, true);
     addEventListener("blur", blur);
     return () => { ro.disconnect(); removeEventListener("dragenter", dragEnter); removeEventListener("dragleave", dragLeave); removeEventListener("dragover", dragOver);
-      removeEventListener("drop", drop); removeEventListener("paste", paste); document.removeEventListener("fullscreenchange", fullscreen); removeEventListener("keydown", key); removeEventListener("keyup", keyUp); removeEventListener("mousedown", keepFocus, true); removeEventListener("blur", blur); };
+      removeEventListener("drop", drop); removeEventListener("paste", paste); removeEventListener("copy", copy); stage.removeEventListener("contextmenu", menu); document.removeEventListener("fullscreenchange", fullscreen); removeEventListener("keydown", key); removeEventListener("keyup", keyUp); removeEventListener("mousedown", keepFocus, true); removeEventListener("blur", blur); };
   }, [rt]);
 
   const v = rt.view, st = client.get();
@@ -302,6 +347,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
           <Grip label="Move zoom controls" spot={zoomAt} open={SPOTS.filter((s) => s !== toolsAt && !pagesHold.includes(s))} onDock={setZoomSpot} />
           <button className="tool" aria-label="Minimap" title="Minimap" aria-pressed={minimapOpen} disabled={focusId !== null} onClick={toggleMinimap}><Icon name="map" /></button>
           <button className="tool" aria-label="Theme" title="Theme" onClick={() => rt.setTheme(v.theme === "dark" ? "light" : "dark")}><Icon name={v.theme === "dark" ? "sun" : "moon"} /></button>
+          {onShortcuts && <button className="tool screens-shortcuts-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={onShortcuts}><Icon name="keyboard" /></button>}
           <span className="shell-divider" />
           <button className="tool" aria-label="Zoom out" title="Zoom out" onClick={() => rt.dispatch({ type: "command", command: { kind: "zoom-out" } })}><Icon name="minus" /></button>
           <button className="zoom-value" aria-label="Fit all" title="Fit all" ref={(el) => { rt.zoomLabel = el; rt.paintCamera(); }} onClick={() => rt.dispatch({ type: "command", command: { kind: "fit-all" } })} />

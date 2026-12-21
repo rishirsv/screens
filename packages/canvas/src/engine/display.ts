@@ -1,7 +1,7 @@
 // What the canvas shows, derived where it is read. Never stored.
 // base = committed ⊕ newest pending op per item ⊕ remote transients. render = base ⊕ the active gesture preview.
 
-import { PAGE_SIZE, pageRect, reanchorArea, reorderedZ, type Layout, type CanvasItem, type Comment, type CommentId, type ItemId, type Operation, type Placement, type Point, type Rect, type ScreenDoc, type StrokeAnchor, type StrokeId, type StrokePoint, type Thread, type ThreadAnchor, type ThreadArea, type ThreadId } from "@screens/core";
+import { PAGE_SIZE, byStack, pageRect, reanchorArea, reorderedZ, type Layout, type CanvasItem, type Comment, type CommentId, type ItemId, type Operation, type Placement, type Point, type Rect, type ScreenDoc, type StrokeAnchor, type StrokeId, type StrokePoint, type Thread, type ThreadAnchor, type ThreadArea, type ThreadId } from "@screens/core";
 import { sortItems } from "./geometry.ts";
 
 export type Sync = "committed" | "pending" | "failed";
@@ -70,7 +70,7 @@ export function baseDocOf(s: BaseInput): BaseDoc {
   const get = (id: ItemId) => { let o = over.get(id); if (!o) { o = {}; over.set(id, o); } return o; };
   const strokeOver = new Map<StrokeId, { sync: Sync; removing: boolean }>();
   const added: DisplayStroke[] = [];
-  /** Reference images an op adds that the revision does not have yet: shown pending (or failed) at their placed rect. */
+  /** Copies and reference images an op adds that the revision does not have yet: shown pending (or failed) at their placed rect. */
   const addedItems: DisplayItem[] = [];
   let title = doc.title, titleSync: Sync = "committed";
   // Threads: a pending op copies the committed thread it touches into an editable row, then folds over it in ledger order.
@@ -134,6 +134,17 @@ export function baseDocOf(s: BaseInput): BaseDoc {
         // Every z the rule changes, not only the moved items': a reorder can renumber the items between.
         for (const id of op.itemIds) get(id).sync = mark;
         for (const [id, z] of next) get(id).z = z;
+        return;
+      }
+      case "duplicateItems": {
+        // The copy shows its source's poster at once. Its page loads when the revision that holds it arrives.
+        const from = op.copies.flatMap((c) => { const it = doc.items[c.itemId] ?? addedItems.find((a) => a.id === c.itemId); return it && !doc.items[c.id] ? [{ c, it }] : []; }).sort((a, b) => byStack(a.it, b.it));
+        for (const { c, it } of from) {
+          const x = c.x ?? it.x, y = c.y ?? it.y;
+          addedItems.push({ id: c.id, kind: it.kind, title: it.title, z: UNSAVED + addedItems.length, x, y, width: it.width, height: it.height,
+            rect: { x, y, w: it.width, h: it.height }, contentVersion: null, posterHash: "posterHash" in it ? it.posterHash : null,
+            assetHash: "assetHash" in it ? it.assetHash : null, sync: mark, removing: false });
+        }
         return;
       }
       case "retitleItem": { const o = get(op.itemId); o.sync = mark; if (!failed) o.title = op.title.trim(); return; }
