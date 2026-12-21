@@ -169,8 +169,10 @@ wait dom.title="Exploration 1"
 ```screens id=shortcuts
 add_object title=A files=fixture:plain x=0 y=0 width=300 height=300 as=@A
 click @A
+key Mod+c
 key ?
 shot as=shortcuts
+key Mod+v
 key Backspace
 expect doc.items.size=1
 click "ui:Close shortcuts"

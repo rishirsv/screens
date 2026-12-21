@@ -60,7 +60,10 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
       const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
       rt.dispatch({ type: "wheel", dx: e.deltaX * k, dy: e.deltaY * k, zoom: e.metaKey ? "cmd" : e.ctrlKey ? "pinch" : "none", client: local(e) });
     };
+    // An open dialog keeps every key and clipboard action, even after a click on its text leaves focus on the body.
+    const modal = () => document.querySelector("dialog[open]") !== null;
     const key = (e: KeyboardEvent) => {
+      if (modal()) return;
       // Annotation surfaces own their navigation and editing keys; Escape still reaches the canvas close chain.
       if (e.key !== "Escape" && (e.target as Element).closest?.(".screens-comments-panel, .screens-comment-popover")) return;
       const editable = isEditable(e.target), control = !editable && isControl(e.target);
@@ -110,7 +113,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
     stage.addEventListener("contextmenu", menu);
     // Selected text keeps the browser's own copy.
     const copy = (e: ClipboardEvent) => {
-      if (isEditable(e.target) || !e.clipboardData || getSelection()?.isCollapsed === false || rt.view.pages.view === "present") return;
+      if (modal() || isEditable(e.target) || !e.clipboardData || getSelection()?.isCollapsed === false || rt.view.pages.view === "present") return;
       const its = selectedIds(rt.view).map((id) => rt.doc().byId.get(id)).filter((it) => !!it && !it.removing);
       if (!its.length) return;
       e.preventDefault();
@@ -118,7 +121,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
     };
     addEventListener("copy", copy);
     const paste = (e: ClipboardEvent) => {
-      if (isEditable(e.target)) return;
+      if (modal() || isEditable(e.target)) return;
       const items = readItems(e.clipboardData);
       if (items) {
         e.preventDefault();
