@@ -4,10 +4,12 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { PAGE_SIZE, isScreenArchived, libraryView, parseQuery, searchMedia, sidebarCounts, suggestTokens, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaEntry, type PagedLayout, type MediaSort, type ScreenSort, type Tile } from "@screens/core";
 import type { LibraryClient, ScreenClient, Service } from "@screens/client";
-import { selectedIds, type DroppedImage } from "../../engine/index.ts";
+import { copyableItem, selectedIds, type Command, type DroppedImage, type HitTarget } from "../../engine/index.ts";
 import type { CanvasRuntime } from "../runtime.ts";
 import { ScreenCanvas } from "../ScreenCanvas.tsx";
 import { Icon } from "../icons.tsx";
+import { Shortcuts } from "../Shortcuts.tsx";
+import { lastCopied } from "../clipboard.ts";
 import type { ScreenCover } from "@screens/core";
 import { opening } from "../opening.ts";
 import { Grid, Thumb, type GridHandle, type GridSel } from "./Grid.tsx";
@@ -139,6 +141,42 @@ const refsOf = (cat: LibraryCatalog, ids: readonly string[]): LibraryRef[] =>
   ids.map((id) => ({ kind: cat.folders[id] ? "folder" : cat.media[id] ? "media" : "screen", id }) as LibraryRef);
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+/** Starts an exploration of a Screen, with copies of the given items or blank, and opens it. */
+async function explore(ctx: Ctx, id: string, itemIds?: readonly string[]) {
+  const titles = new Set(Object.values(ctx.cat.screens).filter(s => s.facts.parentScreenId === id && !isScreenArchived(ctx.cat, s.id)).map(s => s.facts.title));
+  let n = 1;
+  while (titles.has(`Exploration ${n}`)) n++;
+  try { navigate({ kind: "screen", id: (await ctx.svc.createScreen(`Exploration ${n}`, { parentScreenId: id, itemIds })).id }); }
+  catch (e) { ctx.toast((e as Error).message, false, true); }
+}
+
+/** The right-click menu of the canvas. The engine has already selected what was clicked. */
+function canvasMenu(ctx: Ctx, id: string, rt: CanvasRuntime, target: HitTarget, onShortcuts: () => void): MenuItem[] {
+  const run = (command: Command) => () => rt.dispatch({ type: "command", command });
+  const { view } = rt, doc = rt.doc(), focused = view.focus.mode !== "none";
+  if (target.kind === "stroke") return [{ label: "Delete", kbd: "⌫", danger: true, run: run({ kind: "delete" }) }];
+  const ids = selectedIds(view), copied = lastCopied();
+  if (target.kind === "background" || !ids.length) return [
+    { label: "Paste", kbd: "⌘V", disabled: focused || copied?.screenId !== id || !copied.itemIds.some((x) => doc.byId.has(x)), run: run({ kind: "paste-items", itemIds: copied?.itemIds ?? [] }) },
+    { label: "Select all", kbd: "⌘A", disabled: focused || !doc.items.length, run: run({ kind: "select-all" }) },
+    { label: "Fit all", kbd: "⇧1", disabled: focused, run: run({ kind: "fit-all" }) },
+    { sep: true },
+    { label: "Keyboard shortcuts", kbd: "?", run: onShortcuts },
+  ];
+  const archived = isScreenArchived(ctx.cat, id);
+  return [
+    { label: "Duplicate", kbd: "⌘D", disabled: focused, run: run({ kind: "duplicate" }) },
+    { label: "Rename", kbd: "↵", disabled: focused || ids.length !== 1, run: run({ kind: "edit", editing: { kind: "item-title", itemId: ids[0]! } }) },
+    { label: "Copy as image", kbd: "⇧⌘C", disabled: !copyableItem(view, doc), run: run({ kind: "copy-image" }) },
+    { label: "Explore", disabled: archived, run: () => {
+      if (rt.client.get().pending.size) return ctx.toast("Finish saving changes first");
+      void explore(ctx, id, ids);
+    } },
+    { sep: true },
+    { label: "Delete", kbd: "⌫", danger: true, disabled: focused, run: run({ kind: "delete" }) },
+  ];
+}
+
 /** The same menu opens from a Library tile or the current Screen. Read the selection only when opened. */
 function explorations(ctx: Ctx, id: string, selection?: readonly string[]): MenuItem[] {
   const { cat, svc, toast } = ctx;
@@ -146,13 +184,6 @@ function explorations(ctx: Ctx, id: string, selection?: readonly string[]): Menu
   const parent = screen.facts.parentScreenId && cat.screens[screen.facts.parentScreenId];
   const children = Object.values(cat.screens).filter(s => s.facts.parentScreenId === id && !isScreenArchived(cat, s.id));
   const open = (id: string) => navigate({ kind: "screen", id });
-  const create = async (itemIds?: readonly string[]) => {
-    const titles = new Set(children.map(s => s.facts.title));
-    let n = 1;
-    while (titles.has(`Exploration ${n}`)) n++;
-    try { open((await svc.createScreen(`Exploration ${n}`, { parentScreenId: id, itemIds })).id); }
-    catch (e) { toast((e as Error).message, false, true); }
-  };
   const items: MenuItem[] = [];
   if (parent && !parent.damaged && !isScreenArchived(cat, parent.id)) {
     items.push({ label: `Open original · ${parent.facts.title}`, run: () => open(parent.id) });
@@ -166,8 +197,8 @@ function explorations(ctx: Ctx, id: string, selection?: readonly string[]): Menu
     } });
     items.push({ sep: true });
   }
-  if (selection?.length) items.push({ label: "Explore selection", run: () => create(selection) });
-  items.push({ label: selection?.length ? "New blank exploration" : "New exploration", run: () => create() });
+  if (selection?.length) items.push({ label: "Explore selection", run: () => explore(ctx, id, selection) });
+  items.push({ label: selection?.length ? "New blank exploration" : "New exploration", run: () => explore(ctx, id) });
   if (children.length) {
     items.push({ sep: true }, { heading: "Explorations" });
     for (const child of children) items.push({ label: child.facts.title, disabled: child.damaged, run: () => open(child.id) });
@@ -577,7 +608,7 @@ function ContextMenu({ menu, onClose }: { menu: Menu; onClose: () => void }) {
         if (e.key === "ArrowUp") { e.preventDefault(); bs[(k - 1 + bs.length) % bs.length]?.focus(); }
       }}>
       {menu.items.map((it, i) => "sep" in it ? <div key={i} className="menu-separator" /> : "heading" in it ? <div key={i} className="screens-menu-heading">{it.heading}</div>
-        : <button key={i} role="menuitem" aria-label={it.ariaLabel} disabled={it.disabled} className={`menu-item${it.danger ? " danger" : ""}`} onClick={() => { onClose(); it.run(); }}>{it.checked !== undefined && <span className="screens-menu-check">{it.checked && <Icon name="check" />}</span>}<span className="screens-ellipsis">{it.label}</span>{it.kbd && <kbd>{it.kbd}</kbd>}</button>)}
+        : <button key={i} role="menuitem" aria-label={it.ariaLabel ?? (it.kbd ? it.label : undefined)} disabled={it.disabled} className={`menu-item${it.danger ? " danger" : ""}`} onClick={() => { onClose(); it.run(); }}>{it.checked !== undefined && <span className="screens-menu-check">{it.checked && <Icon name="check" />}</span>}<span className="screens-ellipsis">{it.label}</span>{it.kbd && <kbd>{it.kbd}</kbd>}</button>)}
     </div>
   );
 }
@@ -589,6 +620,7 @@ function ScreenPage({ ctx, screenId, onRuntime, leading }: { ctx: Ctx; screenId:
   const [client, setClient] = useState<ScreenClient | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [drawer, setDrawer] = useState(false);
+  const [shortcuts, setShortcuts] = useState(false);
   const rt = useRef<CanvasRuntime | null>(null);
   useEffect(() => {
     // A Screen left before its open resolves is closed when it arrives, so it never updates an unmounted view.
@@ -602,6 +634,9 @@ function ScreenPage({ ctx, screenId, onRuntime, leading }: { ctx: Ctx; screenId:
     return () => { gone = true; c?.close(); };
   }, [svc, screenId]);
 
+  // Read at each opening, so the menu sees the newest catalog.
+  const latest = useRef(ctx);
+  latest.current = ctx;
   const drop = (images: readonly DroppedImage[], client: { x: number; y: number } | null) => {
     const r = rt.current; if (!r || !images.length) return;
     if (r.view.focus.mode !== "none") {
@@ -617,12 +652,16 @@ function ScreenPage({ ctx, screenId, onRuntime, leading }: { ctx: Ctx; screenId:
   if (!client) return <div className="screens-center"><span className="spinner" /></div>;
   return (
     <>
-      <ScreenCanvas client={client} viewId={svc.sessionId} leading={leading}
+      <ScreenCanvas client={client} viewId={svc.sessionId} leading={leading} onShortcuts={() => setShortcuts(true)} onNotice={(text) => ctx.toast(text)}
         trailing={<><ExplorationMenu ctx={ctx} id={screenId} runtime={rt} /><button className="icon-button" aria-label="Media" aria-pressed={drawer} title="Media" onClick={() => setDrawer(!drawer)}><Icon name="image" /></button></>}
         onRuntime={(r) => {
           rt.current = r; opening?.runtime(r); onRuntime?.(r);
+          r.onMenu = (target, at) => latest.current.setMenu({ ...at, items: canvasMenu(latest.current, screenId, r, target, () => setShortcuts(true)) });
+          // A press inside a live page never reaches this document, so it closes the menu from here.
+          r.onPiece((e) => { if (e.kind === "click") latest.current.setMenu(null); });
           if (r.stage) dropTarget({ accepts: (p) => (p.kind === "media" ? `Add ${p.ids.length > 1 ? count(p.ids.length, "image") : "image"}` : null), drop: (p, at) => drop(p.images ?? [], at) })(r.stage);
         }} />
+      {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
       {drawer && <MediaDrawer ctx={ctx} onInsert={(ids) => drop(ctx.imagesOf(ids), null)} onClose={() => setDrawer(false)} />}
     </>
   );

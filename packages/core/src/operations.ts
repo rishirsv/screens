@@ -31,6 +31,10 @@ export type Operation =
   /** Cascades strokes and threads anchored to the removed items, and clears links to them from snapshots that name a
    *  removed image as a source. */
   | { readonly type: "removeItems"; readonly itemIds: readonly ItemId[] }
+  /** Copies items inside the Screen, above everything else and in their own stacking order. The bytes and posters are
+   *  already committed, so nothing is uploaded or checked again. Strokes and comments stay with the original. On a canvas
+   *  each copy needs x and y; on a Presentation or Document the copies become the last pages. */
+  | { readonly type: "duplicateItems"; readonly copies: readonly ItemCopy[] }
   | { readonly type: "addStroke"; readonly stroke: NewStroke }
   | { readonly type: "removeStroke"; readonly strokeId: StrokeId }
   | { readonly type: "addThread"; readonly thread: NewThread }
@@ -50,6 +54,9 @@ export type Operation =
   | { readonly type: "editObject"; readonly itemId: ItemId; readonly edits: readonly EditInput[]; readonly expectedRevision?: Revision }
   /** All or nothing. */
   | { readonly type: "batch"; readonly ops: readonly Operation[] };
+
+/** id is the new item's: the caller chooses it, so a canvas can select the copy before it commits. */
+export interface ItemCopy { readonly itemId: ItemId; readonly id: ItemId; readonly x?: number; readonly y?: number }
 
 export type ReorderStep = "front" | "back" | "forward" | "backward";
 export type ReorderTarget = ReorderStep | { readonly index: number };
@@ -169,6 +176,8 @@ export function snapshotContents(doc: ScreenDoc, op: Operation): SnapshotContent
   const walk = (o: Operation): void => {
     if (o.type === "batch") { for (const inner of o.ops) walk(inner); return; }
     if (o.type === "resizeItems") { for (const s of o.sizes) size.set(s.itemId, { width: s.width, height: s.height }); return; }
+    // A copy brings no new content, but a later update in the same batch replaces the copy's.
+    if (o.type === "duplicateItems") { for (const c of o.copies) { const s = size.get(c.itemId) ?? doc.items[c.itemId]; if (s) size.set(c.id, { width: s.width, height: s.height }); } return; }
     if (o.type === "addItem" && o.item.kind === "html-snapshot") {
       const it = o.item;
       const s = page ?? { width: it.width, height: it.height };
@@ -436,6 +445,26 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
         delete d.items[id];
         d.entries.push({ kind: "item", id, before: cur, after: null });
       }
+      return;
+    }
+    case "duplicateItems": {
+      if (op.copies.length === 0) fail("invalid", "no items");
+      const ids = new Map<ItemId, ItemId>();
+      for (const c of op.copies) {
+        existing(d, c.itemId);
+        if (!CLIENT_ID.test(c.id)) fail("invalid", "item id must be 8-32 lower-case letters or digits");
+        if (ids.has(c.itemId)) fail("invalid", `${c.itemId} is listed twice`);
+        if (d.layout && (c.x !== undefined || c.y !== undefined)) noFree(d, "pages are placed by order", "leave out x and y, and use reorder_items");
+        if (!d.layout && (c.x === undefined || c.y === undefined)) fail("invalid", "a copy needs x and y");
+        ids.set(c.itemId, c.id);
+      }
+      const top = Math.max(0, ...Object.values(d.items).map((i) => i.z));
+      const copies = op.copies.map((c) => ({ c, it: d.items[c.itemId]! })).sort((a, b) => byStack(a.it, b.it));
+      copies.forEach(({ c, it }, i) => {
+        const copy = { ...it, id: c.id, revision: d.revision, z: top + i + 1, x: c.x ?? it.x, y: c.y ?? it.y };
+        // A copied source image replaces the original as the copy's source; one left behind is still on this Screen.
+        addCommittedItem(d, copy.kind === "reference-image" ? copy : { ...copy, sourceReferenceIds: copy.sourceReferenceIds.map((r) => ids.get(r) ?? r) });
+      });
       return;
     }
     case "addStroke": {
@@ -788,6 +817,10 @@ export function sourcesNeeded(doc: ScreenDoc, op: Operation | GuardedInverse): s
       else for (const [p, a] of Object.entries(f.manifest)) if (isTextMedia(a.mediaType) || p === f.entry) out.add(a.hash);
     } else if (o.type === "addItem" && o.item?.kind === "html-snapshot") { entryOf(o.item.entry, o.item.assetManifest); fresh.set(o.item.id, { entry: o.item.entry, manifest: o.item.assetManifest }); }
     else if (o.type === "updateSnapshot") { entryOf(o.entry, o.assetManifest); fresh.set(o.itemId, { entry: o.entry, manifest: o.assetManifest }); }
+    else if (o.type === "duplicateItems") for (const c of o.copies ?? []) {
+      const it = doc.items[c.itemId], f = fresh.get(c.itemId) ?? (it?.kind === "html-snapshot" ? { entry: it.entry, manifest: it.assetManifest } : null);
+      if (f) fresh.set(c.id, f);
+    }
   };
   if ("entries" in op) { for (const e of op.entries) if (e.kind === "pieces") readFilesOf(e.itemId); }
   else walk(op);

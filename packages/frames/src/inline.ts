@@ -189,5 +189,11 @@ if(!nudged)nudged={list:starts(),x:0,y:0};nudged.x+=dir[0]*k;nudged.y+=dir[1]*k;
 clearTimeout(nudgeTimer);nudgeTimer=setTimeout(()=>{const n=nudged;nudged=null;if(n&&n.list.length)report(n.list)},350);return}
 // The person's undo and redo belong to the canvas, which cannot see keys pressed in here.
 if((e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==="z"){e.preventDefault();p({kind:"history",redo:e.shiftKey});return}
+if((e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==="d"){e.preventDefault();if(!e.repeat)p({kind:"duplicate"});return}
 if(e.key==="Escape")p({kind:"escape"})},true);
+// A right-click opens the canvas menu, unless the page has its own, or the browser's is needed for selected or editable text.
+const own=(t)=>ed||(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))||!getSelection().isCollapsed;
+addEventListener("contextmenu",(e)=>{if(e.defaultPrevented||own(e.target))return;e.preventDefault();p({kind:"menu",x:e.clientX,y:e.clientY})});
+// Mod+C with no text selected copies the design. The canvas owns that clipboard entry.
+addEventListener("copy",(e)=>{if(e.defaultPrevented||own(e.target))return;p({kind:"copy"})});
 addEventListener("keyup",(e)=>{if(e.key==="Shift")p({kind:"shift",down:false})},true);})();`;
