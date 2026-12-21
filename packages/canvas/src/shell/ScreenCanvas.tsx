@@ -132,7 +132,9 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
     setWideLayersOpen(!wideLayersOpen); try { localStorage.setItem("screens.layersOpen", wideLayersOpen ? "0" : "1"); } catch { /* ignore */ }
   };
   // On a wide canvas an open side panel takes its own strip, so a focused object fits beside it instead of under it.
-  const sidePanel = compactCanvas ? null : commentsOpen ? "--panel-width" : layersOpen ? "--inspector-width" : null;
+  // Only an HTML object has layers, so a focused image keeps the full width.
+  const hasLayers = !focusId || st.committed?.items[focusId]?.kind === "html-snapshot";
+  const sidePanel = compactCanvas ? null : commentsOpen ? "--panel-width" : layersOpen && hasLayers ? "--inspector-width" : null;
   useLayoutEffect(() => {
     const tokens = getComputedStyle(stageRef.current!), px = (name: string) => parseFloat(tokens.getPropertyValue(name)) || 0;
     rt.dispatch({ type: "side-panel", width: sidePanel ? px(sidePanel) + px("--chrome-inset") : 0 });
