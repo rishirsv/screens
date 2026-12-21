@@ -720,6 +720,7 @@ function actionText(a: import("./script.ts").PersonAction): string {
     case "rename-screen": return `rename-screen ${JSON.stringify(a.text)}`;
     case "drop": return `drop ${a.files.join(" ")} at ${targetText(a.at)}`;
     case "paste": return `paste ${a.file}`;
+    case "download": return `download ${targetText(a.target)}`;
     case "toast": return `toast ${a.button}`;
     case "inside": return `inside @${a.ref.name} ${a.act.kind}${"selector" in a.act && a.act.selector ? " " + a.act.selector : ""}`;
     default: return a.verb;

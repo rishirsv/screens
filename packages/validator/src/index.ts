@@ -10,12 +10,14 @@
 
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright-core";
 import type { AssetManifest, SnapshotWarning } from "@screens/core";
-import { hostResponse, inlineBundle } from "@screens/frames";
+import { HOST_CSP, hostResponse, inlineBundle } from "@screens/frames";
 
-export interface PageToCheck {
+export interface PageSource {
   readonly entry: string;
   readonly manifest: AssetManifest;
   readonly read: (hash: string) => Uint8Array | null;
+}
+export interface PageToCheck extends PageSource {
   /** CSS pixels: the item's size, so the poster matches the frame it covers. */
   readonly width: number;
   readonly height: number;
@@ -42,6 +44,11 @@ export interface MontageToDraw {
   readonly read: (hash: string) => Uint8Array | null;
 }
 
+/** Pages of one size, printed in order. width and height are CSS pixels. */
+export interface PdfToPrint { readonly title: string; readonly width: number; readonly height: number; readonly pages: readonly PageSource[] }
+/** page: the index of the page that failed, or null when the whole print did. reason reads after the page's title. */
+export type PdfResult = { readonly status: "printed"; readonly bytes: Uint8Array } | { readonly status: "failed"; readonly page: number | null; readonly reason: string };
+
 /** Only "not-loaded" refuses a save. A loaded check without a poster carries a "poster" warning. */
 export type Check =
   | { readonly status: "loaded"; readonly poster: PosterImage | null; readonly warnings: readonly SnapshotWarning[] }
@@ -53,8 +60,13 @@ export interface Validator {
   check(page: PageToCheck): Promise<Check>;
   /** A JPEG of a still image fit within edge×edge, decoded in the shared Chrome. null when Chrome is unavailable or the image will not decode. */
   thumbnail(bytes: Uint8Array, mediaType: string, size: { readonly width: number; readonly height: number }, edge: number): Promise<Uint8Array | null>;
+  /** A still image as a PNG with every pixel and its transparency kept, upright as its orientation says. null when Chrome is
+   *  unavailable, the image will not decode, or it is larger than a browser canvas. */
+  toPng(bytes: Uint8Array, mediaType: string): Promise<Uint8Array | null>;
   /** A JPEG of the montage, drawn in the shared Chrome. null when Chrome is unavailable. */
   montage(m: MontageToDraw): Promise<Uint8Array | null>;
+  /** One PDF page per page, with text and shapes kept as vectors. Never throws for page faults. */
+  pdf(d: PdfToPrint): Promise<PdfResult>;
   /** Closes the shared browser. */
   close(): Promise<void>;
 }
@@ -62,8 +74,10 @@ export interface Validator {
 // Starting values, not measured budgets.
 const LOAD_TIMEOUT_MS = 5000, SETTLE_MS = 500, POSTER_TIMEOUT_MS = 2000, STILL_TIMEOUT_MS = 5000, CLOSE_TIMEOUT_MS = 2000, IDLE_CLOSE_MS = 5 * 60_000, MAX_PARALLEL = 4;
 const POSTER_MAX_PIXELS = 500_000, STILL_MAX_PIXELS = 24_000_000, STILL_SIDE_MAX = 16_384, JPEG_QUALITY = 80, VIEWPORT_MAX = 4096, WARNINGS_MAX = 10, MESSAGE_MAX = 200;
-const MONTAGE_QUALITY = 70;
-const CANVAS = "http://canvas.screens.localhost", FRAMES = "http://frames.screens.localhost", MONTAGE = "http://montage.screens.localhost";
+const MONTAGE_QUALITY = 70, CONVERT_TIMEOUT_MS = 30_000;
+/** Added to LOAD_TIMEOUT_MS and PDF_TIMEOUT_MS for each page. Starting values. */
+const PDF_TIMEOUT_MS = 30_000, PDF_PAGE_MS = 1000;
+const CANVAS = "http://canvas.screens.localhost", FRAMES = "http://frames.screens.localhost", MONTAGE = "http://montage.screens.localhost", PRINT = "http://print.screens.localhost";
 const GEN = "1";
 
 /** The canvas side of the bridge (runtime.ts onMessage): only the host window, from the frame origin, for this generation. */
@@ -147,6 +161,27 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
         finally { if (ctx && !(await within(CLOSE_TIMEOUT_MS, ctx.close().then(() => true).catch(() => true)))) await doom(); }
       } finally { release(); }
     },
+    async toPng(bytes, mediaType) {
+      await slot();
+      try {
+        const b = await browser(); if (typeof b === "string") return null;
+        let ctx: BrowserContext | null = null;
+        try {
+          ctx = await b.newContext({ serviceWorkers: "block" });
+          await ctx.route("**/*", (r) => r.abort());
+          const p = await ctx.newPage();
+          const png = await within(CONVERT_TIMEOUT_MS, p.evaluate(async ({ b64, type }) => {
+            const bmp = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type }));
+            const c = new OffscreenCanvas(bmp.width, bmp.height);
+            c.getContext("2d")!.drawImage(bmp, 0, 0); bmp.close();
+            const blob = await c.convertToBlob({ type: "image/png" });
+            return new Promise<string>((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(",")[1]!); f.onerror = () => rej(f.error); f.readAsDataURL(blob); });
+          }, { b64: Buffer.from(bytes).toString("base64"), type: mediaType }));
+          return png ? Buffer.from(png, "base64") : null;
+        } catch { return null; }
+        finally { if (ctx && !(await within(CLOSE_TIMEOUT_MS, ctx.close().then(() => true).catch(() => true)))) await doom(); }
+      } finally { release(); }
+    },
     async montage(m) {
       await slot();
       try {
@@ -167,6 +202,39 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
           await within(SETTLE_MS, p.evaluate(() => Promise.all([...document.images].map((i) => i.decode().catch(() => {}))).then(() => undefined)));
           return await p.screenshot({ type: "jpeg", quality: MONTAGE_QUALITY, timeout: STILL_TIMEOUT_MS });
         } catch { return null; }
+        finally { if (ctx && !(await within(CLOSE_TIMEOUT_MS, ctx.close().then(() => true).catch(() => true)))) await doom(); }
+      } finally { release(); }
+    },
+    async pdf(d) {
+      await slot();
+      try {
+        const children: string[] = [];
+        for (const [i, p] of d.pages.entries()) {
+          try { children.push(inlineBundle(p.entry, p.manifest, p.read).html); }
+          catch (e) { return { status: "failed", page: i, reason: `could not be built (${(e as Error).message})` }; }
+        }
+        const b = await browser(); if (typeof b === "string") return { status: "failed", page: null, reason: "Chrome is not available" };
+        let ctx: BrowserContext | null = null;
+        try {
+          ctx = await b.newContext({ viewport: { width: d.width, height: d.height }, serviceWorkers: "block", acceptDownloads: false, reducedMotion: "reduce" });
+          await ctx.route("**/*", (r) => r.request().url() === `${PRINT}/`
+            ? r.fulfill({ headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": HOST_CSP("'none'") }, body: printPage(d, children) })
+            : r.fulfill({ status: 204 }));
+          const p = await ctx.newPage();
+          const loadMs = LOAD_TIMEOUT_MS + PDF_PAGE_MS * children.length;
+          await p.goto(`${PRINT}/`, { waitUntil: "commit", timeout: loadMs });
+          await p.waitForFunction((n) => (window as unknown as { ready?: Set<number> }).ready?.size === n, children.length, { timeout: loadMs }).catch(() => {});
+          const missing = await p.evaluate((n) => { const ready = (window as unknown as { ready?: Set<number> }).ready; for (let i = 0; i < n; i++) if (!ready?.has(i)) return i; return null; }, children.length);
+          if (missing !== null) return { status: "failed", page: missing, reason: "did not finish loading" };
+          const frames = p.mainFrame().childFrames();
+          await within(SETTLE_MS, Promise.all(frames.map((f) => f.evaluate(() => document.fonts.ready.then(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))).catch(() => {}))));
+          await Promise.all(frames.map((f) => f.evaluate(keepBackground)));
+          // The page's own screen styles, as the canvas shows it, not its print styles.
+          await p.emulateMedia({ media: "screen" });
+          await p.evaluate(() => document.body.classList.add("print"));
+          const bytes = await within(PDF_TIMEOUT_MS + PDF_PAGE_MS * children.length, p.pdf({ printBackground: true, preferCSSPageSize: true }));
+          return bytes ? { status: "printed", bytes } : { status: "failed", page: null, reason: "printing took too long" };
+        } catch (e) { return { status: "failed", page: null, reason: (e as Error).message.split("\n")[0]! }; }
         finally { if (ctx && !(await within(CLOSE_TIMEOUT_MS, ctx.close().then(() => true).catch(() => true)))) await doom(); }
       } finally { release(); }
     },
@@ -287,6 +355,32 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
       else if (!(await within(CLOSE_TIMEOUT_MS, slot.ctx.close().then(() => true).catch(() => true)))) await doom();
     }
   }
+}
+
+/** Every page in its own sandboxed frame, one frame per sheet. Until printing they are stacked in view, because Chrome runs no
+ *  animation frames in a cross-origin frame that is scrolled out of sight. A frame is never split across sheets. */
+function printPage(d: PdfToPrint, children: readonly string[]): string {
+  const attr = (t: string) => t.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${attr(d.title)}</title><style>@page{size:${d.width}px ${d.height}px;margin:0}html,body{margin:0;background:#fff}
+iframe{position:absolute;top:0;left:0;display:block;border:0;width:${d.width}px;height:${d.height}px}.print iframe{position:static;break-after:page}.print iframe:last-of-type{break-after:auto}</style>
+<script>window.ready=new Set();addEventListener("message",(e)=>{if(!e.data||e.data.kind!=="ready")return;const i=[...document.querySelectorAll("iframe")].findIndex((f)=>f.contentWindow===e.source);if(i>=0)ready.add(i)})</script></head>
+<body>${children.map((c) => `<iframe sandbox="allow-scripts" srcdoc="${attr(c)}"></iframe>`).join("")}</body></html>`;
+}
+
+/** Runs in each page. Chrome drops colors when it prints a sandboxed frame, and never prints the background of the frame's
+ *  root, so the page asks for exact colors and repeats that background on an element behind everything. */
+function keepBackground(): void {
+  const root = document.documentElement, style = document.createElement("style");
+  style.textContent = "*,*::before,*::after{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}";
+  root.appendChild(style);
+  const from = [root, document.body].find((el) => { const c = el && getComputedStyle(el); return c && (c.backgroundColor !== "rgba(0, 0, 0, 0)" || c.backgroundImage !== "none"); });
+  if (!from) return;
+  const c = getComputedStyle(from), box = root.getBoundingClientRect(), back = document.createElement("div");
+  back.style.cssText = "position:fixed;inset:0;z-index:-2147483648;pointer-events:none";
+  back.style.background = c.background;
+  // A gradient fills the root's box and repeats from there, which may be shorter than the page.
+  if (c.backgroundSize === "auto" && c.backgroundImage.includes("gradient(")) back.style.backgroundSize = `${box.width}px ${box.height}px`;
+  root.appendChild(back);
 }
 
 /** The canvas look at a glance: the canvas color, white behind each picture, titles in the canvas's label style. */

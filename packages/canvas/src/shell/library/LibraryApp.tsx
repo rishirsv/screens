@@ -2,7 +2,7 @@
 // with its minimized sidebar and Media drawer. One LibraryClient serves every view, so switching views reads no document.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { PAGE_SIZE, isScreenArchived, libraryView, parseQuery, searchMedia, sidebarCounts, suggestTokens, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaEntry, type PagedLayout, type MediaSort, type ScreenSort, type Tile } from "@screens/core";
+import { PAGE_SIZE, isScreenArchived, libraryView, parseQuery, searchMedia, sidebarCounts, suggestTokens, type ExportFormat, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaEntry, type PagedLayout, type MediaSort, type ScreenSort, type Tile } from "@screens/core";
 import type { LibraryClient, ScreenClient, Service } from "@screens/client";
 import { copyableItem, selectedIds, type Command, type DroppedImage, type HitTarget } from "../../engine/index.ts";
 import type { CanvasRuntime } from "../runtime.ts";
@@ -217,6 +217,44 @@ function ExplorationMenu({ ctx, id, runtime }: { ctx: Ctx; id: string; runtime?:
     const rect = e.currentTarget.getBoundingClientRect();
     ctx.setMenu({ x: rect.left, y: rect.bottom + 4, items: explorations(ctx, id, selection) });
   }}><Icon name="explore" /><span>{label}</span><Icon name="chevron-down" /></button>;
+}
+
+const FORMAT_LABEL: Readonly<Record<ExportFormat, string>> = { png: "PNG", html: "HTML", pdf: "PDF" };
+
+/** Downloads the selected designs or the whole Screen. Exports read the committed Screen, so pending edits finish first. */
+function ExportMenu({ ctx, id, runtime }: { ctx: Ctx; id: string; runtime: React.RefObject<CanvasRuntime | null> }) {
+  const { svc, toast } = ctx;
+  const [busy, setBusy] = useState(false);
+  const screen = ctx.cat.screens[id];
+  if (!screen || screen.damaged) return null;
+  const layout = screen.facts.layout ?? "canvas";
+  const whole = layout === "slides" ? "Presentation" : layout === "a4" ? "Document" : "Screen";
+  const save = async (format: ExportFormat, itemIds?: readonly string[]) => {
+    setBusy(true);
+    try {
+      const file = await svc.buildExport(id, format, itemIds);
+      if (svc.downloads === "host") { if (!await svc.saveExport(file)) return; }
+      else {
+        const a = document.createElement("a");
+        a.href = `/export/${file.id}`; a.download = file.name;
+        document.body.append(a); a.click(); a.remove();
+      }
+      toast(`Exported ${file.name}`);
+    } catch (e) { toast(`Couldn’t export: ${(e as Error).message}`, false, true); }
+    finally { setBusy(false); }
+  };
+  return <button className="button small screens-explore" aria-label={busy ? "Exporting" : "Export"} title="Export" aria-haspopup="menu" aria-busy={busy} disabled={busy} onClick={(e) => {
+    const rt = runtime.current;
+    if (!rt) return;
+    if (svc.downloads === "none") return toast("This view can’t save files. Open the Screen in your browser to export it");
+    if (rt.client.get().pending.size) return toast("Finish saving changes first");
+    const selection = rt.view.focus.mode === "focused" ? [rt.view.focus.itemId] : selectedIds(rt.view);
+    const formats: readonly ExportFormat[] = layout === "canvas" ? ["png", "html"] : ["png", "html", "pdf"];
+    const group = (heading: string, itemIds?: readonly string[]): MenuItem[] => [{ heading }, ...formats.map((f) => ({
+      label: FORMAT_LABEL[f], ariaLabel: `Export ${itemIds ? "selection" : whole} as ${FORMAT_LABEL[f]}`, disabled: !rt.doc().items.length, run: () => void save(f, itemIds) }))];
+    const rect = e.currentTarget.getBoundingClientRect();
+    ctx.setMenu({ x: rect.left, y: rect.bottom + 4, items: [...(selection.length ? [...group(`${selection.length} selected`, selection), { sep: true } as const] : []), ...group(`Whole ${whole}`)] });
+  }}>{busy ? <span className="spinner" /> : <Icon name="download" />}<span>{busy ? "Exporting…" : "Export"}</span><Icon name="chevron-down" /></button>;
 }
 
 // ── Sidebar ──
@@ -653,7 +691,7 @@ function ScreenPage({ ctx, screenId, onRuntime, leading }: { ctx: Ctx; screenId:
   return (
     <>
       <ScreenCanvas client={client} viewId={svc.sessionId} leading={leading} onShortcuts={() => setShortcuts(true)} onNotice={(text) => ctx.toast(text)}
-        trailing={<><ExplorationMenu ctx={ctx} id={screenId} runtime={rt} /><button className="icon-button" aria-label="Media" aria-pressed={drawer} title="Media" onClick={() => setDrawer(!drawer)}><Icon name="image" /></button></>}
+        trailing={<><ExplorationMenu ctx={ctx} id={screenId} runtime={rt} /><ExportMenu ctx={ctx} id={screenId} runtime={rt} /><button className="icon-button" aria-label="Media" aria-pressed={drawer} title="Media" onClick={() => setDrawer(!drawer)}><Icon name="image" /></button></>}
         onRuntime={(r) => {
           rt.current = r; opening?.runtime(r); onRuntime?.(r);
           r.onMenu = (target, at) => latest.current.setMenu({ ...at, items: canvasMenu(latest.current, screenId, r, target, () => setShortcuts(true)) });
