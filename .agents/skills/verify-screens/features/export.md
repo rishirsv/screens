@@ -5,6 +5,7 @@ The Export button beside the Screen name saves the selected designs, or the whol
 ## Sub-features
 
 - `download-png`: a selected design saves as a 2x PNG named after it; the whole canvas saves as a `.zip` with one uniquely named PNG per item.
+- `download-image`: a JPEG saves as a PNG at its own size, whatever size it has on the canvas.
 - `download-html`: a design saves as one HTML file that carries its assets, its charset and the canvas's no-network rule, without the canvas's own script.
 - `download-pdf`: a Presentation saves as a PDF with one page per slide, in order; a selection saves only those slides; a canvas offers no PDF.
 - `download-names`: pages are numbered in reading order, and characters that file systems refuse are replaced.
@@ -30,6 +31,14 @@ click ui:Export
 download "ui:Export Screen as PNG"
 expect last.type=zip last.entries.size=3 last.entries.0.name=Card.png last.entries.1.name="card 2.png" last.entries.2.name=Photo.png
 expect doc.rev=+0
+```
+
+```screens id=download-image
+add_image title=Photo base64=/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6T/wAALCAAQABgBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AAA//2Q== mediaType=image/jpeg width=240 height=160 x=0 y=0 as=@A
+click @A.title
+click ui:Export
+download "ui:Export selection as PNG"
+expect last.name=Photo.png last.type=image/png last.width=24 last.height=16
 ```
 
 ```screens id=download-html

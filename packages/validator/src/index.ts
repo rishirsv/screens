@@ -60,6 +60,9 @@ export interface Validator {
   check(page: PageToCheck): Promise<Check>;
   /** A JPEG of a still image fit within edge×edge, decoded in the shared Chrome. null when Chrome is unavailable or the image will not decode. */
   thumbnail(bytes: Uint8Array, mediaType: string, size: { readonly width: number; readonly height: number }, edge: number): Promise<Uint8Array | null>;
+  /** A still image as a PNG with every pixel and its transparency kept, upright as its orientation says. null when Chrome is
+   *  unavailable, the image will not decode, or it is larger than a browser canvas. */
+  toPng(bytes: Uint8Array, mediaType: string): Promise<Uint8Array | null>;
   /** A JPEG of the montage, drawn in the shared Chrome. null when Chrome is unavailable. */
   montage(m: MontageToDraw): Promise<Uint8Array | null>;
   /** One PDF page per page, with text and shapes kept as vectors. Never throws for page faults. */
@@ -71,7 +74,7 @@ export interface Validator {
 // Starting values, not measured budgets.
 const LOAD_TIMEOUT_MS = 5000, SETTLE_MS = 500, POSTER_TIMEOUT_MS = 2000, STILL_TIMEOUT_MS = 5000, CLOSE_TIMEOUT_MS = 2000, IDLE_CLOSE_MS = 5 * 60_000, MAX_PARALLEL = 4;
 const POSTER_MAX_PIXELS = 500_000, STILL_MAX_PIXELS = 24_000_000, STILL_SIDE_MAX = 16_384, JPEG_QUALITY = 80, VIEWPORT_MAX = 4096, WARNINGS_MAX = 10, MESSAGE_MAX = 200;
-const MONTAGE_QUALITY = 70;
+const MONTAGE_QUALITY = 70, CONVERT_TIMEOUT_MS = 30_000;
 /** Added to LOAD_TIMEOUT_MS and PDF_TIMEOUT_MS for each page. Starting values. */
 const PDF_TIMEOUT_MS = 30_000, PDF_PAGE_MS = 1000;
 const CANVAS = "http://canvas.screens.localhost", FRAMES = "http://frames.screens.localhost", MONTAGE = "http://montage.screens.localhost", PRINT = "http://print.screens.localhost";
@@ -154,6 +157,27 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
           const ok = await p.evaluate((u) => new Promise<boolean>((res) => { const i = document.getElementById("i") as HTMLImageElement; i.onload = () => i.decode().then(() => res(true), () => res(false)); i.onerror = () => res(false); i.src = u; }), src);
           if (!ok) return null;
           return await p.screenshot({ type: "jpeg", quality: JPEG_QUALITY, timeout: POSTER_TIMEOUT_MS });
+        } catch { return null; }
+        finally { if (ctx && !(await within(CLOSE_TIMEOUT_MS, ctx.close().then(() => true).catch(() => true)))) await doom(); }
+      } finally { release(); }
+    },
+    async toPng(bytes, mediaType) {
+      await slot();
+      try {
+        const b = await browser(); if (typeof b === "string") return null;
+        let ctx: BrowserContext | null = null;
+        try {
+          ctx = await b.newContext({ serviceWorkers: "block" });
+          await ctx.route("**/*", (r) => r.abort());
+          const p = await ctx.newPage();
+          const png = await within(CONVERT_TIMEOUT_MS, p.evaluate(async ({ b64, type }) => {
+            const bmp = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type }));
+            const c = new OffscreenCanvas(bmp.width, bmp.height);
+            c.getContext("2d")!.drawImage(bmp, 0, 0); bmp.close();
+            const blob = await c.convertToBlob({ type: "image/png" });
+            return new Promise<string>((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(",")[1]!); f.onerror = () => rej(f.error); f.readAsDataURL(blob); });
+          }, { b64: Buffer.from(bytes).toString("base64"), type: mediaType }));
+          return png ? Buffer.from(png, "base64") : null;
         } catch { return null; }
         finally { if (ctx && !(await within(CLOSE_TIMEOUT_MS, ctx.close().then(() => true).catch(() => true)))) await doom(); }
       } finally { release(); }

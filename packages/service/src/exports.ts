@@ -39,10 +39,7 @@ export function createExports(o: { readonly read: (hash: string) => Uint8Array |
     else {
       const bytes = o.read(it.assetHash), info = bytes && imageInfo(bytes);
       if (bytes && info?.mediaType === "image/png") return bytes;
-      if (info) {
-        const r = await o.validator.check({ ...imagePage(it, o.read), width: info.width, height: info.height, still: 1 });
-        out = r.status === "loaded" && r.poster ? r.poster.bytes : null;
-      }
+      if (bytes && info) out = await o.validator.toPng(bytes, info.mediaType);
     }
     if (!out) throw fail("invalid", `“${it.title}” could not be drawn, so nothing was exported`);
     return out;
