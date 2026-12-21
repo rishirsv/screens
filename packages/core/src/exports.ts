@@ -24,10 +24,11 @@ function clip(s: string): string {
 
 /** A title as a file name that macOS, Windows and Linux all accept, without an extension. */
 export function fileStem(title: string): string {
-  const s = title.replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "");
+  // Half of a surrogate pair cannot be encoded in a URL or a header.
+  const s = title.replace(/\p{Surrogate}/gu, "\ufffd").replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "");
   const cut = clip(s).replace(/[. ]+$/, "");
-  // Windows reserves these names with any extension.
-  return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(cut) ? `${cut}_` : cut || "Untitled";
+  // Windows reserves these names with any extension, so "CON.txt" too.
+  return cut.replace(/^(con|prn|aux|nul|(?:com|lpt)[\d¹²³])(?=\s*(?:\.|$))/i, "$1_") || "Untitled";
 }
 
 /** The items to export, in stack or page order, each with a unique file stem. Pages are numbered so a folder sorts in
