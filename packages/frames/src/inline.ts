@@ -21,6 +21,10 @@ export const HOST_CSP = (canvasOrigin: string): string =>
 
 export interface InlineResult { readonly html: string; readonly diagnostics: readonly string[]; readonly bytes: number }
 
+/** A srcset as [URL, size] pairs. A URL runs to the next space, so the comma inside a data: URL does not split it. */
+const srcset = (value: string): (readonly [string, string])[] =>
+  [...value.matchAll(/[\s,]*(\S*[^\s,])(?:,|\s+([^,]*)|$)/g)].map((m) => [m[1]!, m[2]?.trim() ?? ""] as const);
+
 const JS = /\.(m?js)$/i;
 const CSS = /\.css$/i;
 
@@ -77,7 +81,7 @@ export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash
     const out = attrs.replace(/(\s)(src|href|poster|srcset)=(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi, (m, sp: string, attr: string, d?: string, s?: string, bare?: string) => {
       const ref = d ?? s ?? bare ?? "", a = attr.toLowerCase();
       if (a === "href" && name.toLowerCase() === "a") return m;
-      if (a === "srcset") return `${sp}${attr}="${ref.split(",").map((part) => { const [r, ...w] = part.trim().split(/\s+/); return [(r && inlined(entry, r)) || r, ...w].join(" "); }).join(", ")}"`;
+      if (a === "srcset") return `${sp}${attr}="${srcset(ref).map(([r, size]) => `${inlined(entry, r) ?? r}${size && ` ${size}`}`).join(", ")}"`;
       const u = inlined(entry, ref); return u ? `${sp}${attr}="${u}"` : m;
     });
     return `<${name}${out}>`;

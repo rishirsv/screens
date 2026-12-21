@@ -47,7 +47,7 @@ function preferLargeView(context: DisplayContext | undefined, request: () => Pro
 export async function connectAppTransport(): Promise<ServiceTransport> {
   const session = crypto.randomUUID();
   let next = 0, closed = false, ending = false, connected = false, cursor = 0, sessionId = "";
-  let canvasUrl: string | null = null;
+  let canvasUrl: string | null = null, canSaveFiles = false;
   const urlWaiters = new Set<() => void>();
   const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   const events = new Set<(m: ServerMessage) => void>();
@@ -97,7 +97,8 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
     setOpeningTraceSink(async (trace) => { await call("_screens_opening_trace", { trace }); });
   }
   try {
-    const init = await openingRequest("app.initialize", () => rpc("ui/initialize", { appInfo: { name: "Screens", version: "0.1.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" })) as { protocolVersion?: string; hostContext?: DisplayContext };
+    const init = await openingRequest("app.initialize", () => rpc("ui/initialize", { appInfo: { name: "Screens", version: "0.1.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" })) as { protocolVersion?: string; hostContext?: DisplayContext; hostCapabilities?: { downloadFile?: object } };
+    canSaveFiles = !!init.hostCapabilities?.downloadFile;
     if (init.protocolVersion !== "2026-01-26") throw new Error("Unsupported MCP Apps protocol");
     parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
     preferLargeView(init.hostContext, () => rpc("ui/request-display-mode", { mode: "fullscreen" }));
@@ -157,6 +158,11 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
       ? call<T>("_screens_content", { hash: message.hash }) : call<T>("_screens_call", { kind: "request", message })),
     post: (message: ClientMessage) => { void openingRequest(`app.post.${message.t}`, () => call("_screens_call", { kind: "post", message })).catch(() => {}); },
     sendChunk: (hash, size, offset, bytes) => openingRequest("app.chunk", () => call("_screens_call", { kind: "chunk", hash, size, offset, bytes: b64(bytes) })),
+    saveFile: async (name, mimeType, bytes) => {
+      if (!canSaveFiles) return false;
+      const resource = { uri: `file:///${encodeURIComponent(name)}`, mimeType, blob: b64(bytes) };
+      try { return !((await rpc("ui/download-file", { contents: [{ type: "resource", resource }] })) as { isError?: boolean } | undefined)?.isError; } catch { return false; }
+    },
     onEvent: (cb) => { events.add(cb); return () => events.delete(cb); },
     onConnection: (cb) => { connections.add(cb); return () => connections.delete(cb); },
     close: () => { void call("_screens_call", { kind: "close" }).catch(() => {}); stop(); },

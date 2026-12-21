@@ -26,7 +26,7 @@ export interface Located { readonly x: number; readonly y: number; readonly ok: 
 export const VIEW_PROBE = {
   viewport: "include", pointer: "include", dpr: "include", theme: "include", camera: "include", autoFit: "include", moving: "include",
   animation: "summary", focus: "summary", tool: "include", shiftPanning: "include", pencil: "include", selection: "summary", interacting: "include",
-  gesture: "summary", wheel: "omit:transient wheel accumulator", editing: "summary", comment: "include", deferredCommand: "summary", following: "include",
+  gesture: "summary", wheel: "omit:transient wheel accumulator", editing: "summary", comment: "include", sidePanel: "include", deferredCommand: "summary", following: "include",
   capabilities: "include", pages: "include",
 } as const satisfies Record<keyof ViewState, "include" | "summary" | `omit:${string}`>;
 
@@ -152,9 +152,9 @@ export function installTestHook(rt: CanvasRuntime): void {
           const d: Record<string, unknown> = {
             minimap: viewport ? { items: map!.querySelectorAll(".screens-minimap-item").length, x: Number(viewport.getAttribute("x")), width: Number(viewport.getAttribute("width")) } : null,
             toast: toastText(),
-            reconnecting: !!document.querySelector(".toast:not(.error)"),
+            reconnecting: !!document.querySelector(".toast:not(.error) .spinner"),
             saving: !!document.querySelector(".screens-saving"),
-            /** Copy as image, as the toolbar button shows it: copying, copied, failed, or null at rest. */
+            /** Copy as image, as the toolbar button shows it: copying, copied, saved (as a file), failed, or null at rest. */
             copy: document.querySelector<HTMLElement>("[data-copy-image]")?.dataset.state ?? null,
             title: document.querySelector(".screen-name")?.textContent?.trim() ?? null,
             empty: !!document.querySelector(".empty-state"),

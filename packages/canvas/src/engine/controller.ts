@@ -101,6 +101,8 @@ export interface ViewState {
   readonly following: string | null;
   /** A Presentation or Document: scroll, grid or present. Ignored on a canvas. */
   readonly pages: PagesState;
+  /** Width in px of the side panel open at the right edge, 0 when none. A focused object fits in the space beside it. */
+  readonly sidePanel: number;
 }
 
 export type CanvasInput =
@@ -120,6 +122,7 @@ export type CanvasInput =
   | { readonly type: "tick"; readonly now: number }
   | { readonly type: "camera-settled" }
   | { readonly type: "resize"; readonly viewport: Size }
+  | { readonly type: "side-panel"; readonly width: number }
   | { readonly type: "document-changed" }
   | { readonly type: "command"; readonly command: Command }
   | { readonly type: "title-commit"; readonly value: string }
@@ -213,7 +216,7 @@ export function initialViewState(o: { viewport: Size; pointer: "fine" | "coarse"
     focus: { mode: "none" }, tool: "move", shiftPanning: false, pencil: { color: defaultInk(o.theme), size: 6 },
     selection: { kind: "items", ids: [] }, interacting: null, gesture: null, wheel: { dx: 0, dy: 0, zoom: 0, anchor: { x: 0, y: 0 }, scheduled: false },
     editing: null, comment: { draft: null, activeThreadId: null, parkedDraft: null, showResolved: false, expanded: false, panelOpen: false, editingCommentId: null, composing: false, restore: null }, deferredCommand: null, capabilities: { comments: true }, following: null,
-    pages: SCROLL,
+    pages: SCROLL, sidePanel: 0,
   };
 }
 
@@ -285,6 +288,11 @@ function stepInner(s: ViewState, input: CanvasInput, doc: BaseDoc, env: Env, fx:
     }
     case "tick": return tick(s, input.now, doc, fx);
     case "camera-settled": fx.push({ type: "publish-context" }); return { ...s, moving: false };
+    case "side-panel": {
+      if (input.width === s.sidePanel) return s;
+      const n = { ...s, sidePanel: input.width }, it = n.focus.mode === "focused" && !presenting(n, doc) ? doc.byId.get(n.focus.itemId) : null;
+      return it && n.autoFit ? animateTo(n, fitFocused(n, it.rect, doc), "none", env, fx) : n;
+    }
     case "resize": return reconcile({ ...s, viewport: input.viewport }, shownDocOf(doc, s.pages.view, input.viewport.width));
     case "document-changed": return reconcile(s, doc, fx);
     case "key-down": return keyDown(s, input, doc, env, fx);
@@ -690,7 +698,7 @@ function userCamera(s: ViewState, proposal: Camera, doc: BaseDoc, fx: Effect[]):
   let camera: Camera = { ...proposal, z: clampZoom(proposal.z) };
   if (n.focus.mode === "focused") {
     const it = doc.byId.get(n.focus.itemId);
-    if (it) { const c0 = fitItem(it.rect, n.viewport, { zoom: camera.z }); camera = fitItem(it.rect, n.viewport, { zoom: camera.z, offset: { x: camera.x - c0.x, y: camera.y - c0.y } }); }
+    if (it) { const c0 = fitItem(it.rect, n.viewport, { zoom: camera.z, right: n.sidePanel }); camera = fitItem(it.rect, n.viewport, { zoom: camera.z, right: n.sidePanel, offset: { x: camera.x - c0.x, y: camera.y - c0.y } }); }
   }
   fx.push({ type: "settle-timer" });
   return { ...n, camera, autoFit: false, moving: true, following: null };
@@ -735,6 +743,9 @@ function animateTo(s: ViewState, to: Camera, then: CameraAnimation["then"], env:
   return { ...s, animation: { from: s.camera, to, startedAt: env.now(), then } };
 }
 
+const fitFocused = (s: ViewState, r: Rect, doc: BaseDoc): Camera =>
+  fitItem(r, s.viewport, { fit: doc.layout === "canvas" ? "scroll" : "contain", right: s.sidePanel });
+
 function enterFocus(s: ViewState, id: ItemId, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
   const it = doc.byId.get(id);
   if (!it) return s;
@@ -742,7 +753,7 @@ function enterFocus(s: ViewState, id: ItemId, doc: BaseDoc, env: Env, fx: Effect
   if (s.gesture) s = gestureCancel(s, s.gesture, fx);
   const restore = s.focus.mode === "focused" ? s.focus.restore : { camera: s.camera, autoFit: s.autoFit };
   const n: ViewState = { ...s, focus: { mode: "focused", itemId: id, restore }, autoFit: true, selection: items([id]), interacting: null, gesture: null };
-  return animateTo(n, fitItem(it.rect, s.viewport, { fit: doc.layout === "canvas" ? "scroll" : "contain" }), "none", env, fx);
+  return animateTo(n, fitFocused(s, it.rect, doc), "none", env, fx);
 }
 
 function exitFocus(s: ViewState, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
@@ -779,7 +790,7 @@ function reconcile(s: ViewState, doc: BaseDoc, fx?: Effect[]): ViewState {
     else n = { ...n, focus: { mode: "none" }, autoFit: n.focus.restore.autoFit, animation: null, pages: presenting(n, doc) ? SCROLL : n.pages };
   }
   if (n.autoFit && !n.gesture) {
-    if (n.focus.mode === "focused") { const it = doc.byId.get(n.focus.itemId); if (it && !n.animation) n = { ...n, camera: presenting(n, doc) ? fitExact(it.rect, n.viewport) : fitItem(it.rect, n.viewport, { fit: doc.layout === "canvas" ? "scroll" : "contain" }) }; }
+    if (n.focus.mode === "focused") { const it = doc.byId.get(n.focus.itemId); if (it && !n.animation) n = { ...n, camera: presenting(n, doc) ? fitExact(it.rect, n.viewport) : fitFocused(n, it.rect, doc) }; }
     else if (n.focus.mode === "none") { const c = fitFor(n, doc, boundsOf(doc.items.map((i) => i.rect))); if (c) n = { ...n, camera: c }; }
   }
   return n;

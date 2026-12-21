@@ -13,6 +13,7 @@ import { Icon } from "./icons.tsx";
 import { dockAt, Grip, SPOTS, useDock, type DockSpot } from "./Dock.tsx";
 import { CommentLayer, CommentOverlay, CommentsPanel } from "./Comments.tsx";
 import { PieceEditor } from "./Layers.tsx";
+import { CopyPrompt } from "./CopyPrompt.tsx";
 import { Minimap } from "./Minimap.tsx";
 import { Filmstrip } from "./Filmstrip.tsx";
 import { PresenceLayer, PresenceOverlay, PresenceRoster } from "./Presence.tsx";
@@ -130,6 +131,12 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
     if (compactCanvas) { setCompactLayersOpen(!compactLayersOpen); return; }
     setWideLayersOpen(!wideLayersOpen); try { localStorage.setItem("screens.layersOpen", wideLayersOpen ? "0" : "1"); } catch { /* ignore */ }
   };
+  // On a wide canvas an open side panel takes its own strip, so a focused object fits beside it instead of under it.
+  const sidePanel = compactCanvas ? null : commentsOpen ? "--panel-width" : layersOpen ? "--inspector-width" : null;
+  useLayoutEffect(() => {
+    const tokens = getComputedStyle(stageRef.current!), px = (name: string) => parseFloat(tokens.getPropertyValue(name)) || 0;
+    rt.dispatch({ type: "side-panel", width: sidePanel ? px(sidePanel) + px("--chrome-inset") : 0 });
+  }, [rt, sidePanel]);
   // The filmstrip accompanies a focused slide. Hiding it is the person's choice and holds across Screens.
   const [filmOpen, setFilmOpen] = useState(() => { try { return localStorage.getItem("screens.filmstrip") !== "0"; } catch { return true; } });
   const toggleFilm = () => { setFilmOpen(!filmOpen); try { localStorage.setItem("screens.filmstrip", filmOpen ? "0" : "1"); } catch { /* ignore */ } };
@@ -212,7 +219,9 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
       <CommentOverlay rt={rt} doc={doc} view={v} />
 
       {st.committed && base.items.length === 0 && !hasCanvasAnnotations && !st.roster.some((p) => p.incoming) && (
-        <div className="screens-center"><div className="empty-state"><Icon name="layout" /><h2>{base.layout === "slides" ? "Empty presentation" : base.layout === "a4" ? "Empty document" : "Empty canvas"}</h2></div></div>
+        <div className="screens-center"><div className="empty-state"><Icon name="layout" /><h2>{base.layout === "slides" ? "Empty presentation" : base.layout === "a4" ? "Empty document" : "Empty canvas"}</h2>
+          <CopyPrompt text={`Open my Screen “${base.title}” (${client.screenId}) in Screens, then ask me what ${base.layout === "slides" ? "the presentation should be about" : base.layout === "a4" ? "the document should be about" : "to design"}.`} />
+        </div></div>
       )}
 
       <div className="chrome top-left screens-row screens-canvas-head">
@@ -321,6 +330,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing }: {
 
       <div className="chrome bottom-center screens-stack screens-toasts">
         {rt.copy?.state === "failed" && <div className="toast error" role="alert"><Icon name="alert" />Couldn't copy image</div>}
+        {rt.copy?.state === "saved" && <div className="toast" role="status"><Icon name="image" />This app blocks copying, so the image went to a file</div>}
         {st.connection === "reconnecting" && <div className="toast" role="status"><span className="spinner" />Reconnecting…</div>}
         {failures.slice(-1).map((f) => (
           <div key={f.opId} className="toast error screens-failure-toast" role="alert">

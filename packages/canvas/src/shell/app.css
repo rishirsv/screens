@@ -6,6 +6,9 @@ body { background: var(--window); color: var(--text); font: var(--text-md) / var
 .screens-stage { position: fixed; inset: 0; outline: none; user-select: none; -webkit-user-select: none; }
 .screens-center { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .screens-center a, .screens-center button { pointer-events: auto; }
+.screens-prompt { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-panel); }
+.screens-prompt-text { overflow-wrap: anywhere; pointer-events: auto; user-select: text; -webkit-user-select: text; }
+.empty-state .screens-prompt .icon { width: 14px; height: 14px; margin: 0; stroke-width: 1.75; opacity: var(--icon-opacity); }
 .screens-row { display: flex; align-items: center; gap: var(--space-1); }
 .screens-stack { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
 .screens-spacer { flex: 1; }
@@ -115,7 +118,8 @@ body { background: var(--window); color: var(--text); font: var(--text-md) / var
 /* Grids: fixed cells, absolutely placed, only the visible window mounted. */
 .screens-grid { position: relative; flex: 1; min-height: 0; overflow-y: auto; outline: none; contain: strict; }
 .screens-grid-content { position: relative; }
-.screens-cell { position: absolute; left: 0; top: 0; contain: layout paint; }
+/* No paint containment: selection, focus and drop rings are drawn just outside the thumbnail. */
+.screens-cell { position: absolute; left: 0; top: 0; contain: layout; }
 .screens-tile { height: 100%; display: flex; flex-direction: column; }
 .screens-tile-thumb { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: var(--radius-card); background: var(--control); transition: box-shadow var(--duration-instant); }
 .screens-grid.media .screens-tile-thumb { border-radius: 4px; }
@@ -140,6 +144,8 @@ body { background: var(--window); color: var(--text); font: var(--text-md) / var
 .screens-cell[aria-selected="true"] .screens-check-dot { background: var(--accent-fill); border-color: var(--accent-fill); }
 .screens-thumb { display: block; width: 100%; height: 100%; }
 .screens-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity var(--duration-frame); }
+/* A design taller than its cover shows its top, where its header and content start. */
+.screens-tile:not(.kind-media) .screens-thumb:not([data-page]) img { object-position: top; }
 .screens-quad { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: var(--space-2px); height: 100%; padding: var(--space-2px); }
 .screens-quad .screens-thumb { border-radius: 9px; overflow: hidden; background: var(--control); }
 .screens-new { position: absolute; top: 6px; right: 6px; padding: var(--space-1px) var(--space-6px); border-radius: var(--radius-pill); background: var(--accent-fill); color: var(--on-accent); font-size: var(--text-xs); font-weight: var(--weight-medium); }

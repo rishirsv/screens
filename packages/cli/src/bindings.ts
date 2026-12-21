@@ -25,7 +25,7 @@ export const INPUT_SOURCES = {
   "pointer-down": ["click", "drag", "press", "draw"], "pointer-move": ["drag", "move", "draw"], "pointer-up": ["click", "drag", "release", "draw"],
   "pointer-cancel": "runtime: lost pointer capture", "double-click": ["click", "edit-title"], wheel: ["wheel"], "key-down": ["key", "type", "undo", "redo", "delete", "zoom", "cancel"],
   "key-up": ["key"], "window-blur": ["inside"], bridge: ["inside"], tick: "runtime: animation frame", "camera-settled": "runtime: settle timer",
-  resize: "runtime: ResizeObserver (up --viewport)", "document-changed": "runtime: revision event", command: ["tool", "pencil", "zoom", "fit", "focus", "exit-focus", "click", "drag", "rename-screen"],
+  resize: "runtime: ResizeObserver (up --viewport)", "side-panel": "runtime: Layers or Comments opened or closed", "document-changed": "runtime: revision event", command: ["tool", "pencil", "zoom", "fit", "focus", "exit-focus", "click", "drag", "rename-screen"],
   "title-commit": ["edit-title", "rename-screen"], "title-cancel": ["key"], "view-command": "runtime: agent show_items and focus_item", theme: ["theme"],
   "comment-submit": ["key"], "comment-composing": ["type"], "comment-cancel": ["key"],
   // Finder drops and paste, and dragging a Media drawer tile onto the canvas.

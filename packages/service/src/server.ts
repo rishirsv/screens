@@ -86,6 +86,9 @@ const NOTHING_CHECKED: Checked = { posters: new Map(), checks: [], refusal: null
 /** SHA-256 of UTF-8 text, as the content store hashes bytes. */
 const digest = (text: string) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
 const POSTERS_CACHED = 500, STILLS_CACHED = 8;
+/** What one page's warnings may write to the service log. A warning can quote a whole embedded image. */
+const LOGGED_WARNINGS = 20, LOGGED_WARNING_CHARS = 200;
+const shortWarning = (w: string) => (w.length > LOGGED_WARNING_CHARS ? `${w.slice(0, LOGGED_WARNING_CHARS)}… (${w.length} characters)` : w);
 interface Stack { undo: { opId: string; inverse: GuardedInverse }[]; redo: { opId: string; inverse: GuardedInverse }[] }
 interface LibraryStack { undo: { opId: string; inverse: LibraryInverse }[]; redo: { opId: string; inverse: LibraryInverse }[] }
 
@@ -664,6 +667,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         return b.toString("base64");
       }
       case "poster": return objectPoster(m.screenId, m.itemId, m.pieces, m.contentVersion, m.size);
+      case "still": {
+        const b = await designStill(m.screenId, m.itemId, m.contentVersion);
+        if (!b) throw codeError("not-found", "no picture of this version could be drawn");
+        return Buffer.from(b).toString("base64");
+      }
       case "montage": return screenMontage(m.screenId, m.rect, m.maxSize, m.labels ?? true);
       case "readContext": {
         const ctx = latestView(m.screenId, m.app, c.host), others = presence.others(m.screenId, c, m.lane);
@@ -947,7 +955,7 @@ setTimeout(refreshStyles, 500);
       return it?.kind === "html-snapshot" && it.contentVersion === contentVersion ? { entry: it.entry, manifest: it.assetManifest } : null;
     },
     read: readContent,
-    onDiagnostics: (v, d) => console.log(`frames ${v}: ${d.join("; ")}`),
+    onDiagnostics: (v, d) => console.log(`frames ${v}: ${d.slice(0, LOGGED_WARNINGS).map(shortWarning).join("; ")}${d.length > LOGGED_WARNINGS ? `; and ${d.length - LOGGED_WARNINGS} more` : ""}`),
   });
 
   // The published package ships the canvas prebuilt, without the test hook; a checkout builds it now.

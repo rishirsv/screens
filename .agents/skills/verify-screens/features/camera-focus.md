@@ -238,7 +238,7 @@ wait view.moving=false
 expect view.camera.y=48 view.focus=focused:@A
 wheel 10000,0 at @A+100,200
 wait view.moving=false
-expect view.camera.x=320 doc.rev=+0 storage.rev=doc.rev
+expect view.camera.x=197 doc.rev=+0 storage.rev=doc.rev
 exit-focus
 expect view.focus=none view.camera=mark:overview dom.@B.visible=true
 ```
