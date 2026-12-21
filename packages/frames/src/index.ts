@@ -44,6 +44,8 @@ else if(d.kind==="pointer")parent.postMessage({kind:"pointer",gen,x:num(d.x),y:n
 else if(d.kind==="select")parent.postMessage({kind:"select",gen,pids:Array.isArray(d.pids)?d.pids.slice(0,50).map(pid).filter(Boolean):[]},to);
 else if(d.kind==="rect")parent.postMessage({kind:"rect",gen,pid:pid(d.pid),x:num(d.x),y:num(d.y),w:num(d.w),h:num(d.h),size:num(d.size),weight:num(d.weight),italic:d.italic===true,align:str(d.align,16),color:str(d.color,64),fill:str(d.fill,64),font:str(d.font,200),fit:str(d.fit,16),free:d.free===true,fonts:Array.isArray(d.fonts)?d.fonts.slice(0,12).map((f)=>str(f,64)):[]},to);
 else if(d.kind==="history")parent.postMessage({kind:"history",gen,redo:d.redo===true},to);
+else if(d.kind==="duplicate"||d.kind==="copy")parent.postMessage({kind:d.kind,gen},to);
+else if(d.kind==="menu")parent.postMessage({kind:"menu",gen,x:num(d.x),y:num(d.y)},to);
 else if(d.kind==="dbl")parent.postMessage({kind:"dbl",gen,pid:pid(d.pid)},to);
 else if(d.kind==="text")parent.postMessage({kind:"text",gen,pid:pid(d.pid),text:typeof d.text==="string"?d.text.slice(0,20000):null},to);
 else if(d.kind==="move")parent.postMessage({kind:"move",gen,items:Array.isArray(d.items)?d.items.slice(0,50).map((m)=>m&&typeof m==="object"?{pid:pid(m.pid),rel:m.rel===true,x:opt(m.x),y:opt(m.y),w:opt(m.w),h:opt(m.h)}:null).filter((m)=>m&&m.pid):[]},to);

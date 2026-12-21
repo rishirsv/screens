@@ -17,7 +17,7 @@ export type Destination = { readonly kind: "to"; readonly target: Target } | { r
 export interface Mods { readonly shift: boolean; readonly mod: boolean; readonly alt: boolean }
 
 export type PersonAction =
-  | { readonly verb: "click"; readonly target: Target; readonly mods: Mods; readonly double: boolean }
+  | { readonly verb: "click"; readonly target: Target; readonly mods: Mods; readonly double: boolean; readonly right: boolean }
   | { readonly verb: "drag"; readonly from: Target; readonly dest: Destination; readonly mods: Mods; readonly steps: number; readonly button: "left" | "middle"; readonly space: boolean }
   | { readonly verb: "press"; readonly target: Target; readonly mods: Mods; readonly button: "left" | "middle" }
   | { readonly verb: "move"; readonly dest: Destination; readonly steps: number }
@@ -214,7 +214,7 @@ export interface Verb { readonly summary: string; readonly group: "person" | "st
 
 /** THE verb table. Names must not collide with MCP tool names (screens-cli check). */
 export const VERBS: Readonly<Record<string, Verb>> = {
-  click: { group: "person", summary: "click T [--double] [--shift] [--mod]", parse: (c) => person(c, { verb: "click", target: parseTarget(c.words[0] ?? usage("click needs a target")), mods: mods(c), double: c.flags.has("double") }) },
+  click: { group: "person", summary: "click T [--double | --right] [--shift] [--mod]", parse: (c) => person(c, { verb: "click", target: parseTarget(c.words[0] ?? usage("click needs a target")), mods: mods(c), double: c.flags.has("double"), right: c.flags.has("right") }) },
   drag: { group: "person", summary: "drag T (to T | by DX,DY) [--steps N] [--shift] [--mod] [--space] [--middle]", parse: (c) => person(c, { verb: "drag", from: parseTarget(c.words[0] ?? usage("drag needs a target")), dest: dest(c.words.slice(1), "drag"), mods: mods(c),
     steps: c.kv.has("steps") ? num(c.kv.get("steps")!, "steps") : 8, button: c.flags.has("middle") ? "middle" : "left", space: c.flags.has("space") }) },
   press: { group: "person", summary: "press T [--middle]   (then move, release or cancel; never settles)", parse: (c) => person({ ...c, settle: false }, { verb: "press", target: parseTarget(c.words[0] ?? usage("press needs a target")), mods: mods(c), button: c.flags.has("middle") ? "middle" : "left" }) },

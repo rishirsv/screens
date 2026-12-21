@@ -53,6 +53,7 @@ const paths: Record<string, string> = {
   circle: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z",
   "row-plus": "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6H3zM12 15v6M9 18h6",
   "column-plus": "M3 5a2 2 0 0 1 2-2h6v18H5a2 2 0 0 1-2-2zM15 12h6M18 9v6",
+  keyboard: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10",
   select: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
 };
 

@@ -145,7 +145,7 @@ export async function act(v: PersonView, a: PersonAction): Promise<{ readonly no
   switch (a.verb) {
     case "click": {
       const p = await locate(v, a.target);
-      await withMods(v, a.mods, () => (a.double ? m.dblclick(p.x, p.y) : m.click(p.x, p.y)));
+      await withMods(v, a.mods, () => (a.double ? m.dblclick(p.x, p.y) : m.click(p.x, p.y, { button: a.right ? "right" : "left" })));
       return {};
     }
     case "drag": {
