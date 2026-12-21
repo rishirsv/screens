@@ -28,7 +28,7 @@ codex plugin marketplace add "$HOME/.local/share/screens/marketplace"
 codex plugin add screens@screens-local
 ```
 
-Ask the agent to open a Screen. It opens the canvas in the Codex in-app browser.
+Ask the agent to open a Screen. The canvas opens in an interactive Screens widget inside Codex.
 
 ### Claude Code
 

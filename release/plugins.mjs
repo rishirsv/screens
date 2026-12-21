@@ -1,7 +1,6 @@
 // Stages the installable plugin from plugins/screens into a local marketplace for both hosts, with each host's overlay:
 //   Claude: .claude-plugin/plugin.json and .mcp.json running the pinned package with --host claude --browser.
-//   Codex:  plugin.json and mcp.json, the portable files, running it with --host codex --browser.
-// Both open the canvas at its local URL in the host's in-app browser.
+//   Codex:  plugin.json and mcp.json, the portable files, running it with --host codex for the embedded widget.
 // Usage: node release/plugins.mjs [--marketplace DIR] [--package SPEC]
 //   --package overrides the npm spec the servers run, e.g. a local tarball before it is published.
 
@@ -25,7 +24,7 @@ if (manifest.version !== pkg.version || !server.args.includes(pinned)) throw Err
 const given = arg("--package");
 const spec = given === undefined ? pinned : /^(\.{1,2}\/|\/|~)|\.tgz$/.test(given) ? path.resolve(given.replace(/^~(?=\/)/, os.homedir())) : given;
 // npx runs a tarball or folder through --package; a registry spec runs directly.
-const run = (host) => [...(spec === pinned ? ["-y", pinned, "mcp"] : ["-y", "--package", spec, "screens", "mcp"]), "--host", host, "--browser"];
+const run = (host) => [...(spec === pinned ? ["-y", pinned, "mcp"] : ["-y", "--package", spec, "screens", "mcp"]), "--host", host, ...(host === "claude" ? ["--browser"] : [])];
 
 const stage = path.join(root, `.screens-${process.pid}`);
 fs.rmSync(stage, { recursive: true, force: true });

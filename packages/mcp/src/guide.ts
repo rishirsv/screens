@@ -5,7 +5,8 @@ export type Host = "claude" | "codex" | null;
 /** Where the person sees a Screen, per host. */
 export function openingCanvas(host: Host, browserOnly = false): string {
   if (browserOnly) {
-    const pane = host === "codex" ? "the Codex in-app browser" : host === "claude" ? "the Claude Browser pane" : "your in-app browser";
+    if (host === "codex") return 'Call open_screen_in_browser for the local Screen URL, or omit screenId for the library. Open the returned URL only in the visible Codex in-app browser (browser ID "iab"). Reuse the existing Screens tab when possible. If unavailable, share the URL and stop before launching any external browser.';
+    const pane = host === "claude" ? "the Claude Browser pane" : "your in-app browser";
     return `Call open_screen_in_browser to open the canvas. It returns the local 127.0.0.1 URL for the named Screen, or for the library when you omit screenId. Open that URL in ${pane}, and keep working there. Pass openBrowser: true only when you have no in-app browser or the person asks for the system browser.${host === "claude" ? " If another Screens connection offers an interactive open_screen tool, use this one instead." : ""}`;
   }
   // Codex relays the view's calls itself, so the agent never needs the browser fallback there.
