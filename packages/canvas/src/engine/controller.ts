@@ -2,7 +2,7 @@
 // step(view, input, baseDoc, env) → { state, effects }. No DOM, no timers, no transport.
 // CanvasInput is JSON-serializable, so a recorded input stream replays exactly (replay()).
 
-import { areaAt, pageRect, positionAt, reorderedZ, threadPoint, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type Point, type Rect, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition } from "@screens/core";
+import { areaAt, COPY_GAP, pageRect, positionAt, reorderedZ, threadPoint, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type PasteTarget, type Point, type Rect, type ScreenId, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition } from "@screens/core";
 import { FOCUS_ANIM_MS, ZOOM_STEP_IN, ZOOM_STEP_OUT, WHEEL_ZOOM_K, clampZoom, fitAll, fitItem, focusEase, lerpCamera, pan, screenToWorld, viewportWorldRect, zoomAround, type Camera, type Size } from "./camera.ts";
 import { boundsOf, freeRight, intersects, normalizedRect, topItemAt } from "./geometry.ts";
 import { SNAP_SCREEN_PX, snapLead, type Guide } from "./snap.ts";
@@ -147,8 +147,6 @@ const wheelZoom = (dy: number): number => -dy * WHEEL_ZOOM_K;
 /** A file the shell has already read. No Blob reaches the engine: the runtime keeps the bytes under the hash. */
 export interface DroppedImage { readonly hash: string; readonly mediaType: string; readonly width: number; readonly height: number; readonly title: string }
 export const IMAGE_DROP_MAX_SIDE = 1600, IMAGE_DROP_GAP = 40;
-/** World units between a design and its copy: the gap an added design gets. */
-export const COPY_GAP = 80;
 
 /** Natural size with the longest side capped at IMAGE_DROP_MAX_SIDE and no upscaling; one row, IMAGE_DROP_GAP apart, top-aligned,
  *  centred on `centre`. Rounded to whole world units. */
@@ -190,9 +188,12 @@ export type Command =
   | { readonly kind: "copy-image" }
   /** Mod+D: copies of the selection beside it, selected. On a Presentation or Document they follow the last selected page. */
   | { readonly kind: "duplicate" }
-  /** Mod+V after Mod+C on designs of this Screen. Beside the originals while they are in view, else in the middle of the
+  /** Mod+V after Mod+C on designs. from: the other Screen they were copied on, whose copies the service places and
+   *  select-copies then shows. On this Screen: beside the originals while they are in view, else in the middle of the
    *  view; on a Presentation or Document after the selected page. */
-  | { readonly kind: "paste-items"; readonly itemIds: readonly ItemId[] }
+  | { readonly kind: "paste-items"; readonly itemIds: readonly ItemId[]; readonly from?: ScreenId }
+  /** The copies a paste from another Screen made, once they are saved. */
+  | { readonly kind: "select-copies"; readonly itemIds: readonly ItemId[] }
   | { readonly kind: "select-all" }
   /** A right-click: selects what is under it, unless it is already part of the selection. */
   | { readonly kind: "menu-target"; readonly target: HitTarget }
@@ -213,7 +214,8 @@ export type Effect =
   | { readonly type: "undo" } | { readonly type: "redo" }
   | { readonly type: "request-frame" } | { readonly type: "settle-timer" } | { readonly type: "blur-active" } | { readonly type: "publish-context" }
   | { readonly type: "answer-view-command"; readonly id: string; readonly outcome: "applied" | "deferred" | "dropped" }
-  | { readonly type: "copy-image"; readonly itemId: ItemId };
+  | { readonly type: "copy-image"; readonly itemId: ItemId }
+  | { readonly type: "paste-from"; readonly screenId: ScreenId; readonly itemIds: readonly ItemId[]; readonly to: PasteTarget };
 
 export interface Env { readonly now: () => number; readonly reducedMotion: boolean; readonly newId: () => string }
 export interface Step { readonly state: ViewState; readonly effects: readonly Effect[] }
@@ -935,7 +937,13 @@ function command(s: ViewState, c: Command, doc: BaseDoc, env: Env, fx: Effect[])
     case "focus": return enterFocus(s, c.itemId, doc, env, fx);
     case "copy-image": { const it = copyableItem(s, doc); if (it) fx.push({ type: "copy-image", itemId: it.id }); return s; }
     case "duplicate": return addCopies(s, selectedIds(s), false, doc, env, fx);
-    case "paste-items": return addCopies(s, c.itemIds, true, doc, env, fx);
+    case "paste-items": return c.from === undefined ? addCopies(s, c.itemIds, true, doc, env, fx) : pasteFrom(s, c.from, c.itemIds, doc, fx);
+    case "select-copies": {
+      const ids = c.itemIds.filter((id) => doc.byId.has(id)), box = boundsOf(ids.map((id) => doc.byId.get(id)!.rect));
+      if (!box || !canPaste(s, doc)) return s;
+      if (s.interacting) fx.push({ type: "blur-active" });
+      return reveal({ ...s, autoFit: false, selection: items(ids), interacting: null }, box, env, fx);
+    }
     case "select-all": return s.focus.mode === "none" ? { ...s, selection: items(doc.items.filter((i) => !i.removing).map((i) => i.id)) } : s;
     case "menu-target": {
       const n = s.gesture ? gestureCancel(s, s.gesture, fx) : s, t = c.target;
@@ -1138,9 +1146,19 @@ function stepPage(s: ViewState, doc: BaseDoc, arrow: readonly [number, number], 
   return reveal({ ...s, selection: items([it.id]), interacting: null }, it.rect, env, fx);
 }
 
+const canPaste = (s: ViewState, doc: BaseDoc) => s.focus.mode === "none" && !s.gesture && !s.editing && !presenting(s, doc);
+
+/** Asks the service for copies of another Screen's items: in the middle of the view, or after the last selected page. */
+function pasteFrom(s: ViewState, screenId: ScreenId, itemIds: readonly ItemId[], doc: BaseDoc, fx: Effect[]): ViewState {
+  if (!canPaste(s, doc)) return s;
+  const v = viewportWorldRect(s.camera, s.viewport);
+  fx.push({ type: "paste-from", screenId, itemIds, to: doc.layout === "canvas" ? { x: v.x + v.w / 2, y: v.y + v.h / 2 } : { after: selectedIds(s).at(-1) ?? null } });
+  return s;
+}
+
 /** Adds copies of the items and selects them. One op or batch, so one undo step. */
 function addCopies(s: ViewState, ids: readonly ItemId[], paste: boolean, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
-  if (s.focus.mode !== "none" || s.gesture || s.editing) return s;
+  if (!canPaste(s, doc)) return s;
   // The service applies edits in order, so an item still being saved can be copied too. One whose add failed cannot.
   const from = doc.items.filter((it) => ids.includes(it.id) && !it.removing && (it.contentVersion !== null || it.sync !== "failed"));
   const box = boundsOf(from.map((it) => it.rect));

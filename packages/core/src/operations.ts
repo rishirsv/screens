@@ -224,10 +224,15 @@ export function applyOperation(doc: ScreenDoc, op: Operation, ctx: Context): Tra
   return done(doc, draft, ctx, draft.entries);
 }
 
-/** Copy a selection between linked Screens in one edit. The bytes, posters and piece IDs already belong
- *  to committed content. Keep the selection's spacing and stacking, and remap only references inside it. */
-export function copyDesigns(source: ScreenDoc, target: ScreenDoc, itemIds: readonly ItemId[], ctx: Context, copyId: string): Transition {
-  if (source.layout !== target.layout || (target.parentScreenId !== source.id && source.parentScreenId !== target.id))
+/** Where designs pasted from another Screen go. On a canvas: the point to centre the group on, moved right past anything
+ *  already there. On a Presentation or Document: the page to follow, or null for the end. */
+export type PasteTarget = Point | { readonly after: ItemId | null };
+
+/** Copy a selection between Screens in one edit. The bytes, posters and piece IDs already belong
+ *  to committed content. Keep the selection's spacing and stacking, and remap only references inside it.
+ *  Without `to` the Screens must be linked, and the copies take the next free slot. */
+export function copyDesigns(source: ScreenDoc, target: ScreenDoc, itemIds: readonly ItemId[], ctx: Context, copyId: string, to?: PasteTarget): Transition {
+  if (!to && (source.layout !== target.layout || (target.parentScreenId !== source.id && source.parentScreenId !== target.id)))
     return { ok: false, error: { code: "invalid", message: "These Screens are not linked in the same layout" } };
   if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > ITEMS_MAX || new Set(itemIds).size !== itemIds.length)
     return { ok: false, error: { code: "invalid", message: "Choose distinct items to copy" } };
@@ -238,17 +243,27 @@ export function copyDesigns(source: ScreenDoc, target: ScreenDoc, itemIds: reado
   }
   items.sort(byStack);
   const ids = new Map(items.map((it, i) => [it.id, `${copyId}-${i}`]));
-  const slot = nextSlot(target, []);
-  const dx = slot.x - Math.min(...items.map(it => it.x)), dy = slot.y - Math.min(...items.map(it => it.y));
+  const x = Math.min(...items.map(it => it.x)), y = Math.min(...items.map(it => it.y));
+  const w = Math.max(...items.map(it => it.x + it.width)) - x, h = Math.max(...items.map(it => it.y + it.height)) - y;
+  const slot = !target.layout && to && "x" in to
+    ? freeSpot({ x: to.x - w / 2, y: to.y - h / 2, w, h }, Object.values(target.items).map(it => ({ x: it.x, y: it.y, w: it.width, h: it.height })), COPY_GAP)
+    : nextSlot(target, []);
+  const dx = slot.x - x, dy = slot.y - y;
   const top = Math.max(0, ...Object.values(target.items).map(it => it.z));
   const draft = draftOf(target);
   try {
     items.forEach((it, index) => {
       const copy = { ...it, id: ids.get(it.id)!, revision: draft.revision, z: top + index + 1, x: it.x + dx, y: it.y + dy };
       addCommittedItem(draft, copy.kind === "reference-image" ? copy : {
-        ...copy, sourceReferenceIds: copy.sourceReferenceIds.flatMap(ref => ids.get(ref) ?? []),
+        // A poster with no recorded size was drawn at the source layout's page size, so it only fits that layout.
+        ...copy, ...(source.layout !== target.layout && !copy.posterSize ? posterFields() : {}),
+        sourceReferenceIds: copy.sourceReferenceIds.flatMap(ref => ids.get(ref) ?? []),
       });
     });
+    if (target.layout && to && "after" in to && to.after !== null) {
+      const at = pageOrder(Object.values(target.items)).findIndex(it => it.id === to.after);
+      if (at >= 0) apply(draft, { type: "reorderItems", itemIds: [...ids.values()], to: { index: at + 1 } }, ctx);
+    }
     relayout(draft);
   } catch (e) {
     if (e instanceof Fail) return { ok: false, error: { code: e.code, message: e.message } };
@@ -701,6 +716,15 @@ export function nextSlot(doc: { readonly layout?: PagedLayout | null; readonly i
   const rects = [...Object.values(doc.items).map((o) => ({ x: o.x, y: o.y, w: o.width, h: o.height })), ...reserved];
   if (!rects.length) return { x: 0, y: 0 };
   return { x: Math.round(Math.max(...rects.map((r) => r.x + r.w)) + 80), y: Math.round(Math.min(...rects.map((r) => r.y))) };
+}
+
+/** World units between a design and its copy: the gap an added design gets. */
+export const COPY_GAP = 80;
+/** `r`, moved right until it is clear of everything in `taken`, then rounded to whole world units. */
+export function freeSpot(r: Rect, taken: readonly Rect[], gap: number): Point {
+  let x = r.x;
+  for (let hit: Rect | undefined; (hit = taken.find((t) => t.x < x + r.w && x < t.x + t.w && t.y < r.y + r.h && r.y < t.y + t.h)); ) x = hit.x + hit.w + gap;
+  return { x: Math.round(x), y: Math.round(r.y) };
 }
 
 function checkGeometry(x: number, y: number, w: number, h: number): void {

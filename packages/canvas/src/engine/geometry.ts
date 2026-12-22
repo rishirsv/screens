@@ -1,6 +1,6 @@
 // Rectangles, hit testing and the one item order. Pure.
 
-import type { Point, Rect } from "@screens/core";
+import { freeSpot, type Point, type Rect } from "@screens/core";
 
 /** Strict overlap: touching edges do not count (marquee, scheduler). */
 export const intersects = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -18,11 +18,7 @@ export function boundsOf(rs: readonly Rect[]): Rect | null {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 /** Where a copy of `r` goes: level with it and `gap` to its right, moved further right past anything already there. */
-export function freeRight(r: Rect, taken: readonly Rect[], gap: number): Point {
-  let x = r.x + r.w + gap;
-  for (let hit: Rect | undefined; (hit = taken.find((t) => intersects(t, { ...r, x }))); ) x = hit.x + hit.w + gap;
-  return { x: Math.round(x), y: Math.round(r.y) };
-}
+export const freeRight = (r: Rect, taken: readonly Rect[], gap: number): Point => freeSpot({ ...r, x: r.x + r.w + gap }, taken, gap);
 /** THE item order: ascending z, then ascending id. Render order, hit order and pencil anchoring all use it. */
 export function sortItems<T extends { readonly z: number; readonly id: string }>(items: readonly T[]): T[] {
   return [...items].sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

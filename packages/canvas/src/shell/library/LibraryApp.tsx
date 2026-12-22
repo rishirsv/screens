@@ -156,9 +156,9 @@ function canvasMenu(ctx: Ctx, id: string, rt: CanvasRuntime, target: HitTarget, 
   const run = (command: Command) => () => rt.dispatch({ type: "command", command });
   const { view } = rt, doc = rt.doc(), focused = view.focus.mode !== "none";
   if (target.kind === "stroke") return [{ label: "Delete", kbd: "⌫", danger: true, run: run({ kind: "delete" }) }];
-  const ids = selectedIds(view), copied = lastCopied();
+  const ids = selectedIds(view), copied = lastCopied(), from = copied && copied.screenId !== id ? copied.screenId : undefined;
   if (target.kind === "background" || !ids.length) return [
-    { label: "Paste", kbd: "⌘V", disabled: focused || copied?.screenId !== id || !copied.itemIds.some((x) => doc.byId.has(x)), run: run({ kind: "paste-items", itemIds: copied?.itemIds ?? [] }) },
+    { label: "Paste", kbd: "⌘V", disabled: focused || !copied || (!from && !copied.itemIds.some((x) => doc.byId.has(x))), run: run({ kind: "paste-items", itemIds: copied?.itemIds ?? [], from }) },
     { label: "Select all", kbd: "⌘A", disabled: focused || !doc.items.length, run: run({ kind: "select-all" }) },
     { label: "Fit all", kbd: "⇧1", disabled: focused, run: run({ kind: "fit-all" }) },
     { sep: true },
@@ -694,10 +694,11 @@ function ScreenPage({ ctx, screenId, onRuntime, leading }: { ctx: Ctx; screenId:
   if (!client) return <div className="screens-center"><span className="spinner" /></div>;
   return (
     <>
-      <ScreenCanvas client={client} viewId={svc.sessionId} leading={leading} onShortcuts={() => setShortcuts(true)} onNotice={(text) => ctx.toast(text)}
+      <ScreenCanvas client={client} viewId={svc.sessionId} leading={leading} onShortcuts={() => setShortcuts(true)}
         trailing={<><ExplorationMenu ctx={ctx} id={screenId} runtime={rt} /><ExportMenu ctx={ctx} id={screenId} runtime={rt} /><button className="icon-button" aria-label="Media" aria-pressed={drawer} title="Media" onClick={() => setDrawer(!drawer)}><Icon name="image" /></button></>}
         onRuntime={(r) => {
           rt.current = r; opening?.runtime(r); onRuntime?.(r);
+          r.onNotice = (text, error) => latest.current.toast(text, false, error);
           r.onMenu = (target, at) => latest.current.setMenu({ ...at, items: canvasMenu(latest.current, screenId, r, target, () => setShortcuts(true)) });
           // A press inside a live page never reaches this document, so it closes the menu from here.
           r.onPiece((e) => { if (e.kind === "click") latest.current.setMenu(null); });

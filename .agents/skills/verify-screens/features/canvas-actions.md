@@ -9,7 +9,11 @@ A person duplicates, copies, pastes, renames, explores and deletes designs from 
 - `duplicate-pages`: on a Presentation or Document the copy becomes the page after the original.
 - `duplicate-in-page`: Cmd+D and Cmd+C also work after a click inside the selected design's live page.
 - `duplicate-pending`: with commits delayed, the copy shows as pending until its revision arrives.
-- `copy-paste`: Cmd+C then Cmd+V pastes beside the originals, or in the middle of the view when they are out of sight. Pasting on another Screen says why nothing was added.
+- `copy-paste`: Cmd+C then Cmd+V pastes beside the originals, or in the middle of the view when they are out of sight.
+- `paste-other-screen`: on another Screen the copies land in the middle of the view, moved right past anything already there, and keep their spacing. They are selected and take one revision and one undo step.
+- `paste-other-pages`: pasted on a Presentation or Document, designs become pages after the selected page, or at the end. A slide pasted on a canvas keeps its size.
+- `paste-other-gone`: pasting designs deleted since the copy says so and adds nothing.
+- `paste-other-lost`: when the connection drops before the service answers, the paste is confirmed after reconnecting and made only once.
 - `menu`: right-clicking a design selects it and offers Duplicate, Rename, Copy as image, Explore and Delete. It works over a live page too.
 - `menu-group`: right-clicking one of several selected designs keeps the selection.
 - `menu-background`: right-clicking the background offers Paste, Select all, Fit all and Keyboard shortcuts.
@@ -106,9 +110,75 @@ key Shift+ArrowDown Shift+ArrowDown Shift+ArrowDown Shift+ArrowDown Shift+ArrowD
 key Mod+v as=@C
 wait pending.size=0
 expect doc.items.size=3 doc.@C.y>600
+```
+
+```screens id=paste-other-screen
+add_object title=A files=fixture:plain x=0 y=0 width=300 height=300 as=@A
+add_object title=B files=fixture:plain x=400 y=100 width=300 height=300 as=@B
+key Mod+a
+key Mod+c
+create_screen title=Other as=@O
+mark
+key Mod+v
+wait doc.items.size=2
+expect doc.rev=+1 view.selection.size=2 storage.rev=doc.rev
+key Mod+v
+wait doc.items.size=4
+shot as=pasted
+undo
+wait doc.items.size=2
+redo
+wait doc.items.size=4
+click bg --right
+click ui:Paste
+wait doc.items.size=6
+service restart
+wait doc.items.size=6
+```
+
+```screens id=paste-other-pages
+add_object title=A files=fixture:plain x=0 y=0 width=300 height=300 as=@A
+click @A
+key Mod+c
+create_screen title=Deck layout=slides as=@D
+add_object title=One files=fixture:plain as=@P
+add_object title=Two files=fixture:plain as=@Q
+click @P.title
+key Mod+v as=@C
+wait doc.items.size=3
+expect doc.@C.title=A doc.@C.width=1920 doc.@C.y=1144 doc.@Q.y=2288 view.selection=[@C]
+shot as=pages
+key Mod+c
+create_screen title=Board as=@O
+key Mod+v as=@E
+wait doc.items.size=1
+expect doc.@E.width=1920 doc.@E.height=1080
+```
+
+```screens id=paste-other-gone
+add_object title=A files=fixture:plain x=0 y=0 width=300 height=300 as=@A
+click @A
+key Mod+c
+key Backspace
+wait pending.size=0 doc.items.size=0
 create_screen title=Other as=@O
 key Mod+v
+wait dom.toast~=deleted
 expect doc.items.size=0
+```
+
+```screens id=paste-other-lost
+add_object title=A files=fixture:plain x=0 y=0 width=300 height=300 as=@A
+click @A
+key Mod+c
+create_screen title=Other as=@O
+fault drop-result
+key Mod+v
+wait doc.items.size=1
+expect view.selection=[]
+fault disconnect
+wait view.selection.size=1 timeout=10s
+expect doc.items.size=1 doc.rev=1 dom.toast=null
 ```
 
 ```screens id=menu

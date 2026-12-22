@@ -1,7 +1,7 @@
 // Domain client for the local service. Used by the canvas (browser), the MCP adapter and the CLI (Node).
 // Owns the committed document, the pending-operation ledger and operation outcomes for one Screen.
 
-import { applyChanges, type ExportFormat, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type Operation, type OperationError, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
+import { applyChanges, type ExportFormat, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type Operation, type OperationError, type PasteTarget, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
 import { CHUNK_BYTES, PROTOCOL_VERSION, archiveFiles, contentVersionOf, encodeArchive, encodeChunk, isArchive, splitArchive, type ClientMessage, type ExportAnswer, type Fault, type ImportOutcome, type LibraryOpenResult, type MediaSearchResult, type OpenResult, type OtherParticipant, type Outcome, type Participant, type PosterAnswer, type MontageAnswer, type PresencePatch, type ScreenSummary, type ServerMessage, type ServiceInspection, type SnapshotCheck, type ViewCommand, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
 import { openingRequest } from "./diagnostics.ts";
 
@@ -54,6 +54,8 @@ export interface ScreenClient {
    *  files: hash → bytes the op names. The entry shows as "uploading" at once; the op goes out under the same ID once every
    *  file is stored. An upload failure marks it failed; retry uploads again, which resumes. */
   submit(op: Operation, files?: ReadonlyMap<string, Uint8Array>): OperationHandle;
+  /** Pastes designs of another Screen here. A committed outcome comes once the copies are in `committed`. */
+  pasteItems(fromScreenId: ScreenId, itemIds: readonly ItemId[], to: PasteTarget): Promise<Outcome>;
   retry(opId: string): void;
   dismiss(opId: string): void;
   undo(): OperationHandle;
@@ -481,6 +483,14 @@ export function connectService(transport: ServiceTransport): Service {
       get: () => state,
       subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },
       submit: (op, files) => submitWith(newId(), op, files),
+      pasteItems: async (fromScreenId, itemIds, to) => {
+        // The receipt makes a repeat under the same ID safe, so a dropped connection never pastes twice.
+        const opId = newId();
+        const o = await resilient(() => request<Outcome>({ t: "pasteItems", screenId, fromScreenId, itemIds, to, opId }));
+        // The answer can overtake its revision event.
+        if (o.status === "committed" && !left && (state.committed?.revision ?? -1) < o.revision) await refresh().catch(() => {});
+        return o;
+      },
       retry: (opId) => {
         const e = state.pending.get(opId); if (!e) return;
         if (e.outcome.status === "unknown" || e.outcome.status === "accepted") { void recover(opId); return; }
