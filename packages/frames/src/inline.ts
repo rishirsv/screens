@@ -227,7 +227,9 @@ addEventListener("contextmenu",(e)=>{if(e.defaultPrevented||own(e.target))return
 // Mod+C with no text selected copies the design. The canvas owns that clipboard entry.
 addEventListener("copy",(e)=>{if(e.defaultPrevented||own(e.target))return;p({kind:"copy"})});
 // Space and the tool keys, unless the page used the key itself. A page that scrolls keeps Space for scrolling, as it keeps the wheel.
-addEventListener("keydown",(e)=>{const t=e.target;if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||ed||field(t))return;
+const canvasKeys=(e)=>{const t=e.target;if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||ed||field(t))return;
 if(e.key===" "){if((t===document.body||t===document.documentElement)&&!room(t,0,1)&&!room(t,0,-1)){e.preventDefault();if(!e.repeat)p({kind:"space",down:true})}return}
-if(!e.repeat&&/^[vhcp]$/i.test(e.key))p({kind:"tool",key:e.key.toLowerCase()})});
+if(!e.repeat&&/^[vhcp]$/i.test(e.key))p({kind:"tool",key:e.key.toLowerCase()})};
+// Added again on each press, so it runs after every listener the page put on the window.
+addEventListener("keydown",()=>{removeEventListener("keydown",canvasKeys);addEventListener("keydown",canvasKeys)},true);
 addEventListener("keyup",(e)=>{if(e.key==="Shift")p({kind:"shift",down:false});else if(e.key===" ")p({kind:"space",down:false})},true);})();`;
