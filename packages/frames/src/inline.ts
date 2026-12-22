@@ -123,10 +123,11 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
  *  pieces move by drag or arrow keys and one resizes by its handles; a drag from a group or the background draws a marquee.
  *  A piece in the page's flow moves by a relative offset, so the layout around it holds. The page only reports what happened. */
 export const CHILD_BRIDGE = `(()=>{const p=(m)=>parent.postMessage(m,"*");
-const rawRaf=requestAnimationFrame.bind(window),rawCaf=cancelAnimationFrame.bind(window);
-let paused=false,rafQ=new Map(),rafN=1e8;
-window.requestAnimationFrame=(fn)=>{if(!paused||typeof fn!=="function")return rawRaf(fn);const id=++rafN;rafQ.set(id,fn);return id};
-window.cancelAnimationFrame=(id)=>{if(!rafQ.delete(id))rawCaf(id)};
+const rawRaf=requestAnimationFrame.bind(window);
+// A callback already due when the pause lands waits for the resume too. A resume may schedule one twice; the first run removes it.
+let paused=false,frames=new Map(),frameId=0;
+window.requestAnimationFrame=(fn)=>{if(typeof fn!=="function")return rawRaf(fn);const id=++frameId,run=(t)=>{if(!paused&&frames.delete(id))fn(t)};frames.set(id,run);if(!paused)rawRaf(run);return id};
+window.cancelAnimationFrame=(id)=>{frames.delete(id)};
 addEventListener("load",()=>p({kind:"ready"}));
 addEventListener("error",(e)=>{if(e.target===window)p({kind:"error",message:String(e.message||"error").slice(0,200)})});
 const PID=/^[a-z][a-z0-9-]{0,23}$/,at=(pid)=>pid?document.querySelector('[data-pid="'+pid+'"]'):null,piece=(t)=>t&&t.closest?t.closest("[data-pid]"):null,pidOf=(el)=>el.getAttribute("data-pid");
@@ -188,7 +189,7 @@ p({kind:"select",pids:inside.filter((el)=>!inside.some((o)=>o!==el&&o.contains(e
 addEventListener("pointerup",drop,true);addEventListener("pointercancel",drop,true);
 addEventListener("dblclick",(e)=>{const t=piece(e.target);if(t&&!ed)p({kind:"dbl",pid:pidOf(t)})},true);
 addEventListener("message",(e)=>{const d=e.data;if(e.source!==parent||!d)return;
-if(d.kind==="pause"){const next=d.paused===true;if(next===paused)return;paused=next;if(!paused&&rafQ.size){const q=[...rafQ.values()];rafQ.clear();for(const fn of q)rawRaf(fn)}return}
+if(d.kind==="pause"){const next=d.paused===true;if(next===paused)return;paused=next;if(!paused)for(const run of frames.values())rawRaf(run);return}
 const pid=typeof d.pid==="string"&&PID.test(d.pid)?d.pid:null;
 if(d.kind==="commit"){finish(true);return}
 if(d.kind==="edit"){const el=at(pid);if(!el||ed)return;ed=el;was=el.textContent||"";ring=el.style.outline;el.style.outline="none";
