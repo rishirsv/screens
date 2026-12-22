@@ -17,7 +17,7 @@ export type Destination = { readonly kind: "to"; readonly target: Target } | { r
 export interface Mods { readonly shift: boolean; readonly mod: boolean; readonly alt: boolean }
 
 export type PersonAction =
-  | { readonly verb: "click"; readonly target: Target; readonly mods: Mods; readonly double: boolean }
+  | { readonly verb: "click"; readonly target: Target; readonly mods: Mods; readonly double: boolean; readonly right: boolean }
   | { readonly verb: "drag"; readonly from: Target; readonly dest: Destination; readonly mods: Mods; readonly steps: number; readonly button: "left" | "middle"; readonly space: boolean }
   | { readonly verb: "press"; readonly target: Target; readonly mods: Mods; readonly button: "left" | "middle" }
   | { readonly verb: "move"; readonly dest: Destination; readonly steps: number }
@@ -43,6 +43,8 @@ export type PersonAction =
   | { readonly verb: "drop"; readonly files: readonly string[]; readonly at: Target }
   /** Puts one image file on the page's clipboard, then presses Mod+v. */
   | { readonly verb: "paste"; readonly file: string }
+  /** Clicks a target that downloads a file, and reads the file. `last` describes it. */
+  | { readonly verb: "download"; readonly target: Target }
   | { readonly verb: "inside"; readonly ref: Ref; readonly act: { readonly kind: "click"; readonly selector: string } | { readonly kind: "type"; readonly selector: string; readonly text: string } | { readonly kind: "text"; readonly selector: string | null } };
 
 /** out:NAME is a path in the session's out/ folder; fixture-file:NAME writes a built-in file there and passes its path. */
@@ -212,7 +214,7 @@ export interface Verb { readonly summary: string; readonly group: "person" | "st
 
 /** THE verb table. Names must not collide with MCP tool names (screens-cli check). */
 export const VERBS: Readonly<Record<string, Verb>> = {
-  click: { group: "person", summary: "click T [--double] [--shift] [--mod]", parse: (c) => person(c, { verb: "click", target: parseTarget(c.words[0] ?? usage("click needs a target")), mods: mods(c), double: c.flags.has("double") }) },
+  click: { group: "person", summary: "click T [--double | --right] [--shift] [--mod]", parse: (c) => person(c, { verb: "click", target: parseTarget(c.words[0] ?? usage("click needs a target")), mods: mods(c), double: c.flags.has("double"), right: c.flags.has("right") }) },
   drag: { group: "person", summary: "drag T (to T | by DX,DY) [--steps N] [--shift] [--mod] [--space] [--middle]", parse: (c) => person(c, { verb: "drag", from: parseTarget(c.words[0] ?? usage("drag needs a target")), dest: dest(c.words.slice(1), "drag"), mods: mods(c),
     steps: c.kv.has("steps") ? num(c.kv.get("steps")!, "steps") : 8, button: c.flags.has("middle") ? "middle" : "left", space: c.flags.has("space") }) },
   press: { group: "person", summary: "press T [--middle]   (then move, release or cancel; never settles)", parse: (c) => person({ ...c, settle: false }, { verb: "press", target: parseTarget(c.words[0] ?? usage("press needs a target")), mods: mods(c), button: c.flags.has("middle") ? "middle" : "left" }) },
@@ -246,6 +248,7 @@ export const VERBS: Readonly<Record<string, Verb>> = {
     return person(c, { verb: "drop", files: c.words.slice(0, i), at: parseTarget(c.words[i + 1]!) });
   } },
   paste: { group: "person", summary: "paste FILE   (an image on the clipboard, then Mod+v)", parse: (c) => person(c, { verb: "paste", file: c.words[0] ?? usage("paste needs a file") }) },
+  download: { group: "person", summary: "download T   (clicks it and reads the file it saves: last.name, type, bytes, entries, pages, text)", parse: (c) => person(c, { verb: "download", target: parseTarget(c.words[0] ?? usage("download needs a target")) }) },
   inside: { group: "person", summary: "inside @A click SEL | type SEL TEXT | text [SEL]   (in the snapshot's own page)", parse: (c) => {
     const r = ref(c.words[0] ?? usage("inside needs @item")), k = c.words[1];
     if (k === "click") return person(c, { verb: "inside", ref: r, act: { kind: "click", selector: c.words[2] ?? usage("inside click needs a selector") } });

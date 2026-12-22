@@ -91,6 +91,9 @@ export class CanvasRuntime {
   /** Set by the dev test hook while a trace is recording. Sees every input with the clock and IDs step used. */
   tracer: ((input: CanvasInput, base: ScreenState, nows: readonly number[], ids: readonly string[]) => void) | null = null;
 
+  /** Opens the canvas menu at a window point. The shell sets it; the target is already selected. */
+  onMenu: ((target: HitTarget, at: Point) => void) | null = null;
+
   readonly client: ScreenClient;
   readonly viewId: string;
 
@@ -161,7 +164,7 @@ export class CanvasRuntime {
     write().then(() => this.setCopy(id, "copied"), async (e: unknown) => {
       if (this.client.transportKind !== "app" || !(e instanceof DOMException) || e.name !== "NotAllowedError") throw e;
       const name = `${it.title.replace(/[\\/:*?"<>|]+/g, "-").trim() || "Design"}.png`;
-      const saved = await this.client.saveFile(name, "image/png", new Uint8Array(await (await png).arrayBuffer()));
+      const saved = await this.client.saveFile(name, new Uint8Array(await (await png).arrayBuffer()));
       this.setCopy(id, saved ? "saved" : "failed");
     }).catch(() => this.setCopy(id, "failed"));
     if (!this.env.reducedMotion) flyToButton(this.stage?.querySelector<HTMLElement>(`[data-item="${CSS.escape(itemId)}"] .frame-surface`) ?? null);
@@ -502,8 +505,22 @@ export class CanvasRuntime {
         fonts: Array.isArray(d.fonts) ? d.fonts.slice(0, 12).map((f) => str(f, 64)).filter(Boolean) : [] } });
       return;
     }
+    const using = this.view.interacting === host.itemId || (this.view.focus.mode === "focused" && this.view.focus.itemId === host.itemId);
+    // Mod+D, Mod+C and a right-click inside a page the person is using act on its object, never on another.
+    if (d.kind === "duplicate" || d.kind === "copy" || d.kind === "menu") {
+      const ids = this.view.selection.kind === "items" ? this.view.selection.ids : [];
+      if (!using || ids.length !== 1 || ids[0] !== host.itemId) return;
+      if (d.kind === "duplicate") this.dispatch({ type: "command", command: { kind: "duplicate" } });
+      // Raises a copy event here, which fills the clipboard. The person's key press in the page allows it.
+      else if (d.kind === "copy") { this.stage?.focus({ preventScroll: true }); document.execCommand("copy"); }
+      else {
+        const it = this.doc().byId.get(host.itemId), box = this.stage?.getBoundingClientRect(), c = this.view.camera;
+        if (it && box) this.onMenu?.({ kind: "item", itemId: host.itemId, part: "surface" }, { x: box.left + c.x + (it.x + num(d.x)) * c.z, y: box.top + c.y + (it.y + num(d.y)) * c.z });
+      }
+      return;
+    }
     // Undo and redo pressed inside a page the person is editing. The page can ask for nothing else from history.
-    if (d.kind === "history") { if (this.view.interacting === host.itemId || (this.view.focus.mode === "focused" && this.view.focus.itemId === host.itemId)) this.dispatch({ type: "command", command: { kind: d.redo === true ? "redo" : "undo" } }); return; }
+    if (d.kind === "history") { if (using) this.dispatch({ type: "command", command: { kind: d.redo === true ? "redo" : "undo" } }); return; }
     if (d.kind === "dbl") { if (pid) emit({ itemId: host.itemId, kind: "dbl", pid }); return; }
     if (d.kind === "text") { if (pid) emit({ itemId: host.itemId, kind: "text", pid, text: typeof d.text === "string" ? d.text.slice(0, 20000) : null }); return; }
     const pids = (v: unknown) => (Array.isArray(v) ? v.slice(0, 50).filter((x): x is string => typeof x === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(x)) : []);

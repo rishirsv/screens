@@ -19,6 +19,7 @@ import { registryPath, screensHome, defaultHome, type Registry } from "./registr
 import { createDevControls, type DevControls } from "./dev.ts";
 import { createUploads } from "./uploads.ts";
 import { createPresence } from "./presence.ts";
+import { createExports } from "./exports.ts";
 import { bundle } from "./bundle.ts";
 import { readOpeningConfig, openingConfigScript } from "./opening.ts";
 import { strokePath } from "../../canvas/src/engine/stroke.ts";
@@ -420,6 +421,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     return p;
   }
 
+  const downloads = createExports({ read: readContent, validator, still: (doc, it) => designStill(doc.id, it.id, it.contentVersion) });
+
   /** Validate, write, then publish. Never publishes a revision that did not reach disk. */
   async function commit(c: Conn, screenId: string, opId: string, payload: string, run: (doc: ScreenDoc, ctx: Context) => Transition, checked: Checked = NOTHING_CHECKED, lane?: string, legacyPayload?: string): Promise<{ outcome: Outcome; inverse?: GuardedInverse }> {
     const prior = receipts.get(opId);
@@ -673,6 +676,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         return Buffer.from(b).toString("base64");
       }
       case "montage": return screenMontage(m.screenId, m.rect, m.maxSize, m.labels ?? true);
+      case "export": {
+        const doc = getDoc(m.screenId); if (!doc) throw codeError("not-found", `Screen ${m.screenId} not found`);
+        if (m.itemIds !== undefined && !(Array.isArray(m.itemIds) && m.itemIds.every((id) => typeof id === "string"))) throw codeError("invalid", "itemIds must be item IDs");
+        return downloads.create(doc, m.format, m.itemIds);
+      }
+      case "readExport": return downloads.relay(m.id);
       case "readContext": {
         const ctx = latestView(m.screenId, m.app, c.host), others = presence.others(m.screenId, c, m.lane);
         return ctx ? { view: ctx, open: true, others } : { view: null, open: false, others };
@@ -909,6 +918,14 @@ setTimeout(refreshStyles, 500);
         res.setHeader("content-type", "image/png"); res.setHeader("cache-control", "no-store"); res.end(b);
       }, () => { res.statusCode = 500; res.end(); });
       return;
+    }
+    const exported = url.pathname.match(/^\/export\/([0-9a-f-]{36})$/);
+    if (exported) {
+      const f = downloads.get(exported[1]!); if (!f) { res.statusCode = 404; res.end("This export has expired. Export again."); return; }
+      // Always a file, never a page: an exported design must not run on the canvas origin.
+      res.setHeader("content-type", "application/octet-stream"); res.setHeader("x-content-type-options", "nosniff"); res.setHeader("content-security-policy", "sandbox");
+      res.setHeader("content-disposition", `attachment; filename="${f.name.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`);
+      res.setHeader("cache-control", "no-store"); res.setHeader("content-length", f.bytes.length); res.end(f.bytes); return;
     }
     const thumb = url.pathname.match(/^\/thumb\/([0-9a-f]{64})$/);
     if (thumb) {

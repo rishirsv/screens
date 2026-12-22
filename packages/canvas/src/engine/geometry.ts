@@ -17,6 +17,12 @@ export function boundsOf(rs: readonly Rect[]): Rect | null {
   for (const r of rs) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
+/** Where a copy of `r` goes: level with it and `gap` to its right, moved further right past anything already there. */
+export function freeRight(r: Rect, taken: readonly Rect[], gap: number): Point {
+  let x = r.x + r.w + gap;
+  for (let hit: Rect | undefined; (hit = taken.find((t) => intersects(t, { ...r, x }))); ) x = hit.x + hit.w + gap;
+  return { x: Math.round(x), y: Math.round(r.y) };
+}
 /** THE item order: ascending z, then ascending id. Render order, hit order and pencil anchoring all use it. */
 export function sortItems<T extends { readonly z: number; readonly id: string }>(items: readonly T[]): T[] {
   return [...items].sort((a, b) => a.z - b.z || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

@@ -1,7 +1,7 @@
 // Wire messages between the local service and its clients (canvas, MCP adapter, CLI).
 // Only @screens/service and @screens/client import this package.
 
-import type { AssetManifest, CatalogChange, ObjectDelta, FolderId, GuardedInverse, ItemId, Layout, LibraryCatalog, LibraryOperation, LibraryRef, MediaEntry, MediaSort, Operation, OperationError, OperationId, Placement, Point, Rect, ScreenDoc, ScreenId, SessionId, SnapshotWarning, ThreadId } from "@screens/core";
+import type { AssetManifest, CatalogChange, ExportFormat, ObjectDelta, FolderId, GuardedInverse, ItemId, Layout, LibraryCatalog, LibraryOperation, LibraryRef, MediaEntry, MediaSort, Operation, OperationError, OperationId, Placement, Point, Rect, ScreenDoc, ScreenId, SessionId, SnapshotWarning, ThreadId } from "@screens/core";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -163,6 +163,10 @@ export type ClientMessage =
   | { readonly t: "still"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId; readonly contentVersion: string }
   /** One overview image of a Screen from its stored pictures, with a legend. Answer: MontageAnswer. */
   | { readonly t: "montage"; readonly reqId: string; readonly screenId: ScreenId; readonly rect?: Rect; readonly maxSize?: number; readonly labels?: boolean }
+  /** Builds a download of the Screen, or of itemIds. Answer: ExportAnswer. The file is then at /export/<id> on the canvas origin. */
+  | { readonly t: "export"; readonly reqId: string; readonly screenId: ScreenId; readonly format: ExportFormat; readonly itemIds?: readonly ItemId[] }
+  /** The bytes of a built export as base64, for a view that cannot reach the canvas origin. */
+  | { readonly t: "readExport"; readonly reqId: string; readonly id: string }
   | { readonly t: "transient"; readonly screenId: ScreenId; readonly gestureId: string; readonly rects: Readonly<Record<ItemId, Placement>> | null }
   | { readonly t: "context"; readonly screenId: ScreenId; readonly context: ViewContext }
   /** The canvas stopped showing this Screen; its view context goes. */
@@ -258,6 +262,9 @@ export interface MontageAnswer {
   readonly strokes: number;
   readonly warnings: readonly string[];
 }
+
+/** A download that is ready, held by the service for two minutes. name carries the extension: several items make a .zip. */
+export interface ExportAnswer { readonly id: string; readonly name: string; readonly bytes: number; readonly items: number }
 
 /** What `open` returns. */
 export interface OpenResult { readonly doc: ScreenDoc; readonly frameOrigin: string; readonly frameCapability: string; readonly canUndo: boolean; readonly canRedo: boolean }

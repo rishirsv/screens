@@ -24,6 +24,8 @@ function canvasUrlOf(result: unknown): string | null {
   return typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d+(\/|$)/.test(url) ? url : null;
 }
 
+const DOWNLOAD_TYPES: Readonly<Record<string, string>> = { png: "image/png", html: "text/html", pdf: "application/pdf", zip: "application/zip" };
+
 interface DisplayContext { displayMode?: string; availableDisplayModes?: string[] }
 
 /** A canvas needs more room than a chat row. When the host offers its large view (Claude's side pane, Codex's sidebar
@@ -47,7 +49,7 @@ function preferLargeView(context: DisplayContext | undefined, request: () => Pro
 export async function connectAppTransport(): Promise<ServiceTransport> {
   const session = crypto.randomUUID();
   let next = 0, closed = false, ending = false, connected = false, cursor = 0, sessionId = "";
-  let canvasUrl: string | null = null, canSaveFiles = false, canMessage = false;
+  let canvasUrl: string | null = null, hostSaves = false, hostMessages = false;
   const urlWaiters = new Set<() => void>();
   const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   const events = new Set<(m: ServerMessage) => void>();
@@ -98,9 +100,9 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
   }
   try {
     const init = await openingRequest("app.initialize", () => rpc("ui/initialize", { appInfo: { name: "Screens", version: "0.1.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" })) as { protocolVersion?: string; hostContext?: DisplayContext; hostCapabilities?: { downloadFile?: object; message?: object } };
-    canSaveFiles = !!init.hostCapabilities?.downloadFile;
-    canMessage = !!init.hostCapabilities?.message;
     if (init.protocolVersion !== "2026-01-26") throw new Error("Unsupported MCP Apps protocol");
+    hostSaves = !!init.hostCapabilities?.downloadFile;
+    hostMessages = !!init.hostCapabilities?.message;
     parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
     preferLargeView(init.hostContext, () => rpc("ui/request-display-mode", { mode: "fullscreen" }));
   } catch (e) { removeEventListener("message", onMessage); throw e; }
@@ -159,13 +161,13 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
       ? call<T>("_screens_content", { hash: message.hash }) : call<T>("_screens_call", { kind: "request", message })),
     post: (message: ClientMessage) => { void openingRequest(`app.post.${message.t}`, () => call("_screens_call", { kind: "post", message })).catch(() => {}); },
     sendChunk: (hash, size, offset, bytes) => openingRequest("app.chunk", () => call("_screens_call", { kind: "chunk", hash, size, offset, bytes: b64(bytes) })),
-    saveFile: async (name, mimeType, bytes) => {
-      if (!canSaveFiles) return false;
-      const resource = { uri: `file:///${encodeURIComponent(name)}`, mimeType, blob: b64(bytes) };
-      try { return !((await rpc("ui/download-file", { contents: [{ type: "resource", resource }] })) as { isError?: boolean } | undefined)?.isError; } catch { return false; }
-    },
+    // The view is sandboxed without downloads, so the host saves the file, usually after asking the person.
+    saveFile: hostSaves ? async (name, file) => {
+      const r = await rpc("ui/download-file", { contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: DOWNLOAD_TYPES[name.split(".").pop()!] ?? "application/octet-stream", blob: typeof file === "string" ? file : b64(file) } }] }) as { isError?: boolean } | undefined;
+      return !r?.isError;
+    } : null,
     sendMessage: async (text) => {
-      if (!canMessage) return false;
+      if (!hostMessages) return false;
       try { return !((await rpc("ui/message", { role: "user", content: [{ type: "text", text }] })) as { isError?: boolean } | undefined)?.isError; } catch { return false; }
     },
     onEvent: (cb) => { events.add(cb); return () => events.delete(cb); },

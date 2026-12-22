@@ -302,6 +302,7 @@ function describe(op: Operation): { verb: CallVerb; targets: ItemId[]; added: { 
     case "retitleItem": return { verb: "retitle", targets: [op.itemId], added: null };
     case "reorderItems": return { verb: "reorder", targets: [...op.itemIds], added: null };
     case "removeItems": return { verb: "remove", targets: [...op.itemIds], added: null };
+    case "duplicateItems": return { verb: "add", targets: op.copies.map((c) => c.id), added: null };
     case "addThread": return { verb: "comment", targets: op.thread.anchor.kind === "item" ? [op.thread.anchor.itemId] : [], added: null };
     case "moveThread": return { verb: "comment", targets: op.anchor.kind === "item" ? [op.anchor.itemId] : [], added: null };
     case "addComment": case "editComment": case "resolveThread": case "removeComment": case "removeThread": return { verb: "comment", targets: [], added: null };

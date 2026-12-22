@@ -34,6 +34,7 @@ Each feature file has an H1 and one paragraph, then four H2 sections in this ord
 - [Layers](./layers.md): piece edits by agents (`edit_object`, `read_object`, crops), the Layers inspector in focus mode, merged person and agent edits, and the load check for objects with scripts.
 - [Snapshot validation](./snapshot-validation.md): test load before commit, posters on the canvas and in tool results, warnings, refusals.
 - [Move and select](./move-select.md): select, marquee, drag with snapping, delete, rename.
+- [Canvas actions](./canvas-actions.md): duplicate, copy and paste, the right-click menu and the shortcut list.
 - [Resize and reorder](./resize-reorder.md): resize handles with snapping, guides, aspect and live presence, group resize, front, back and one-step reorder, all-or-nothing batches, and clearing source links when an image is deleted.
 - [Camera and focus](./camera-focus.md): pan, zoom, fit, focus and return, and agent view commands.
 - [Pencil](./pencil.md): draw, anchor to a frame, follow the frame, tap, delete.
@@ -43,6 +44,7 @@ Each feature file has an H1 and one paragraph, then four H2 sections in this ord
 - [Restart and security](./restart-security.md): persistence, reconnect, crash, lost results, token, Host, Origin and frame capability.
 - [Snapshot frame isolation](./snapshot-frame-isolation.md): sandboxed `srcdoc` child, CSP, no network. Covers the real path and frame-probe.
 - [Files](./files.md): resumable, checksummed uploads; export and import with the same IDs; refusals.
+- [Export and downloads](./export.md): PNG, HTML and PDF downloads of a selection or a whole Screen.
 - [Image drop and paste](./image-drop.md): images dropped or pasted onto the canvas become reference images.
 - [Keyboard](./keyboard.md): keyboard paths for every canvas action, Cmd and trackpad-pinch zoom direction, and opening a Screen from the library keyboard.
 - [Presentations and Documents](./pages.md): Screens whose items are ordered pages: agent tools with index, scroll, grid reorder, Present, library rows, page-size posters.
