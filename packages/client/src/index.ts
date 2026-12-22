@@ -45,6 +45,8 @@ export interface ScreenClient {
   still(itemId: string, contentVersion: string): Promise<Uint8Array>;
   /** Hands the person a file through the host that embeds this view. False when there is no such host or it refuses. */
   saveFile(name: string, bytes: Uint8Array): Promise<boolean>;
+  /** Posts the person's message in the chat that embeds this view. False when there is no such chat or it refuses. */
+  sendMessage(text: string): Promise<boolean>;
   readonly screenId: ScreenId;
   get(): ScreenState;
   subscribe(cb: () => void): () => void;
@@ -159,6 +161,8 @@ export interface ServiceTransport {
   sendChunk(hash: string, size: number, offset: number, bytes: Uint8Array): Promise<{ held: number }>;
   /** App views: asks the host to save a file, given as bytes or base64. null when the host cannot. */
   readonly saveFile?: ((name: string, file: string | Uint8Array) => Promise<boolean>) | null;
+  /** App views: posts in the chat that embeds the page. */
+  sendMessage?(text: string): Promise<boolean>;
   onEvent(cb: (message: ServerMessage) => void): () => void;
   onConnection(cb: (connected: boolean) => void): () => void;
   close(): void;
@@ -472,6 +476,7 @@ export function connectService(transport: ServiceTransport): Service {
       screenId, transportKind: transport.kind, readContent: service.readContent,
       still: async (itemId, contentVersion) => base64ToBytes(await request<string>({ t: "still", screenId, itemId, contentVersion })),
       saveFile: async (name, bytes) => (await transport.saveFile?.(name, bytes)) ?? false,
+      sendMessage: async (text) => (await transport.sendMessage?.(text)) ?? false,
       poster: (itemId, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, contentVersion, size }),
       get: () => state,
       subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },

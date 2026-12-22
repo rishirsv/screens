@@ -49,7 +49,7 @@ function preferLargeView(context: DisplayContext | undefined, request: () => Pro
 export async function connectAppTransport(): Promise<ServiceTransport> {
   const session = crypto.randomUUID();
   let next = 0, closed = false, ending = false, connected = false, cursor = 0, sessionId = "";
-  let canvasUrl: string | null = null, hostSaves = false;
+  let canvasUrl: string | null = null, hostSaves = false, hostMessages = false;
   const urlWaiters = new Set<() => void>();
   const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   const events = new Set<(m: ServerMessage) => void>();
@@ -99,9 +99,10 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
     setOpeningTraceSink(async (trace) => { await call("_screens_opening_trace", { trace }); });
   }
   try {
-    const init = await openingRequest("app.initialize", () => rpc("ui/initialize", { appInfo: { name: "Screens", version: "0.1.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" })) as { protocolVersion?: string; hostContext?: DisplayContext; hostCapabilities?: { downloadFile?: object } };
+    const init = await openingRequest("app.initialize", () => rpc("ui/initialize", { appInfo: { name: "Screens", version: "0.1.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" })) as { protocolVersion?: string; hostContext?: DisplayContext; hostCapabilities?: { downloadFile?: object; message?: object } };
     if (init.protocolVersion !== "2026-01-26") throw new Error("Unsupported MCP Apps protocol");
     hostSaves = !!init.hostCapabilities?.downloadFile;
+    hostMessages = !!init.hostCapabilities?.message;
     parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
     preferLargeView(init.hostContext, () => rpc("ui/request-display-mode", { mode: "fullscreen" }));
   } catch (e) { removeEventListener("message", onMessage); throw e; }
@@ -165,6 +166,10 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
       const r = await rpc("ui/download-file", { contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: DOWNLOAD_TYPES[name.split(".").pop()!] ?? "application/octet-stream", blob: typeof file === "string" ? file : b64(file) } }] }) as { isError?: boolean } | undefined;
       return !r?.isError;
     } : null,
+    sendMessage: async (text) => {
+      if (!hostMessages) return false;
+      try { return !((await rpc("ui/message", { role: "user", content: [{ type: "text", text }] })) as { isError?: boolean } | undefined)?.isError; } catch { return false; }
+    },
     onEvent: (cb) => { events.add(cb); return () => events.delete(cb); },
     onConnection: (cb) => { connections.add(cb); return () => connections.delete(cb); },
     close: () => { void call("_screens_call", { kind: "close" }).catch(() => {}); stop(); },

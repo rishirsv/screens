@@ -50,9 +50,9 @@ export async function verifyBridge(browser: Browser, home: string, screenId: str
       return answer;
     });
     const host = `<!doctype html><html><head><style>html,body,iframe{margin:0;width:100%;height:100%;border:0}</style></head><body><iframe id="app"></iframe><script>
-window.__displayRequests=[];window.__saved=[];const app=document.getElementById('app');app.srcdoc=${JSON.stringify(app).replace(/</g, "\\u003c")};
+window.__displayRequests=[];window.__saved=[];window.__messages=[];const app=document.getElementById('app');app.srcdoc=${JSON.stringify(app).replace(/</g, "\\u003c")};
 addEventListener('message',async(e)=>{if(e.source!==app.contentWindow||!e.data||e.data.jsonrpc!=='2.0')return;const m=e.data;if(m.method==='ui/notifications/initialized'){e.source.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{screenId:${JSON.stringify(screenId)}}}},'*');return;}if(m.id===undefined||!m.method)return;
-try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26',hostCapabilities:${adapterHost === "codex" ? "{downloadFile:{}}" : "{}"},hostInfo:{name:'screens-cli',version:'1'},hostContext:{displayMode:'inline',availableDisplayModes:['inline','fullscreen']}};else if(m.method==='ui/request-display-mode'){const pressed=e.userActivation?.isActive===true;window.__displayRequests.push({mode:m.params.mode,pressed});result={mode:pressed?'fullscreen':'inline'};}else if(m.method==='ui/download-file'){window.__saved.push(m.params.contents[0].resource);result={};}else if(m.method==='tools/call')result=await __appTool(m.params.name,m.params.arguments);else throw Error('unsupported method');e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*');}catch(err){e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:String(err)}},'*');}});
+try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26',hostCapabilities:${adapterHost === "codex" ? "{downloadFile:{},message:{text:{}}}" : "{message:{text:{}}}"},hostInfo:{name:'screens-cli',version:'1'},hostContext:{displayMode:'inline',availableDisplayModes:['inline','fullscreen']}};else if(m.method==='ui/request-display-mode'){const pressed=e.userActivation?.isActive===true;window.__displayRequests.push({mode:m.params.mode,pressed});result={mode:pressed?'fullscreen':'inline'};}else if(m.method==='ui/download-file'){window.__saved.push(m.params.contents[0].resource);result={};}else if(m.method==='ui/message'){window.__messages.push(m.params);result=window.__refuseMessages?{isError:true}:{};}else if(m.method==='tools/call')result=await __appTool(m.params.name,m.params.arguments);else throw Error('unsupported method');e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*');}catch(err){e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:String(err)}},'*');}});
 </script></body></html>`;
     await page.route("https://screens.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: host }));
     await page.goto(`https://screens.test/s/${screenId}`);
@@ -118,6 +118,20 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if (savedNote?.comments[1]?.text !== "Edited through app" || savedNote.comments[1].author.kind !== "person") throw new Error("annotation edit did not commit through the app relay");
     await appFrame.getByRole("button", { name: "Close", exact: true }).click();
     if (await appFrame.locator(".screens-comments-panel").count()) throw new Error("opening a thread forced the index open");
+    // Ask agent posts one message in the host's chat. When the host refuses it, the same text goes on the clipboard.
+    await appFrame.getByRole("button", { name: "Comments", exact: true }).click();
+    const askState = (state: string) => appFrame.locator(`[data-ask-agent="${state}"]`).waitFor({ timeout: 5000 });
+    await appFrame.locator("[data-ask-agent]").click();
+    await askState("sent");
+    const messages = await page.evaluate(() => (window as any).__messages as { role: string; content: { type: string; text: string }[] }[]);
+    const asked = messages[0]?.content[0]?.text ?? "";
+    if (messages.length !== 1 || messages[0]!.role !== "user" || !asked.includes(screenId) || asked.includes("Review this spacing")) throw new Error(`Ask agent posted ${JSON.stringify(messages)}`);
+    await askState("");
+    await page.evaluate(() => { (window as any).__refuseMessages = true; });
+    await appFrame.locator("[data-ask-agent]").click();
+    await askState("copied");
+    if (await page.evaluate(() => navigator.clipboard.readText()) !== asked) throw new Error("a refused message was not copied");
+    await appFrame.getByRole("button", { name: "Hide comments", exact: true }).click();
     const box = await appFrame.locator(`[data-item="${id}"] .frame-title`).boundingBox();
     if (!box) throw new Error("frame title is not visible");
     await service.fault(secret, { kind: "delay-commit", ms: 1500, count: 1 });
@@ -258,7 +272,7 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if ((await service.inspect(secret)).conns.some((c) => c.sessionId === viewSession)) throw new Error("teardown left the canvas connected");
     if (requests.length) throw new Error(`page requested local origins: ${requests.join(", ")}`);
     if ((await displayRequests()).length !== 2) throw new Error(`the view kept asking for the large view after the host granted it: ${JSON.stringify(await displayRequests())}`);
-    return { exports: true, largeView: true, copyImage: true, copyFallback: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
+    return { exports: true, largeView: true, copyImage: true, copyFallback: true, askAgent: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
   } catch (e) {
     const frame = page.frames().find((f) => f !== page.mainFrame());
     const images = await frame?.evaluate(() => [...document.querySelectorAll("[data-item]")].map((el) => { const img = el.querySelector("img"); return { id: el.getAttribute("data-item"), width: img?.naturalWidth, src: img?.currentSrc.slice(0, 30) }; })).catch(() => null);
