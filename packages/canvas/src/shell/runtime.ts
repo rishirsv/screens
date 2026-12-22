@@ -7,6 +7,7 @@ import {
   type DisplayItem,
   HANDLES, baseDocOf, initialViewState, intersects, presentIndex, rankLiveFrames, shownDocOf, scrollRect, storedScrollViewport, step, viewportWorldRect, CAMERA_SETTLE_MS, READY_RETRY_MS,
   type BaseDoc, type CanvasInput, type DroppedImage, type Env, type ViewState, type ViewCommand, type HitTarget, type Handle,
+  TOOLS,
 } from "../engine/index.ts";
 import { anchorOf } from "./presence.ts";
 import { imageDataUrl } from "./content.tsx";
@@ -350,7 +351,14 @@ export class CanvasRuntime {
     }
   }
 
-  private painted: { world: HTMLElement | null; z: number; room: number; tight: boolean; hidden: boolean; compact: boolean } | null = null;
+  private painted: { world: HTMLElement | null; z: number; room: number; tight: boolean; hidden: boolean; compact: boolean; untitled: boolean; hairline: number } | null = null;
+
+  private widest: { items: BaseDoc["items"]; width: number } | null = null;
+  private widestItem(): number {
+    const { items } = this.doc();
+    if (this.widest?.items !== items) this.widest = { items, width: items.reduce((w, it) => Math.max(w, it.width), 0) };
+    return this.widest.width;
+  }
 
   /** Camera writes bypass React. */
   paintCamera() {
@@ -363,13 +371,16 @@ export class CanvasRuntime {
       const gap = scroll ? scrollRect(layout as "slides" | "a4", 1, this.view.viewport.width) : null;
       const room = gap ? (gap.y - gap.h) * z : 32;
       const tight = scroll && room < 24, hidden = scroll && room < 10, compact = layout === "canvas" && z <= 0.45;
+      const untitled = layout === "canvas" && this.widestItem() * z < MIN_TITLE_PX, hairline = hairlineAt(z);
       const prev = this.painted?.world === w ? this.painted : null;
       if (!prev || room !== prev.room) w.style.setProperty("--page-label-gap", `${room}px`);
       if (!prev || tight !== prev.tight) w.toggleAttribute("data-tight-page-labels", tight);
       if (!prev || hidden !== prev.hidden) w.toggleAttribute("data-hidden-page-labels", hidden);
       if (!prev || compact !== prev.compact) w.toggleAttribute("data-compact-frame-titles", compact);
+      if (!prev || untitled !== prev.untitled) w.toggleAttribute("data-untitled-frames", untitled);
+      if (!prev || hairline !== prev.hairline) w.style.setProperty("--hairline", String(hairline));
       if (!prev || z !== prev.z) { w.style.setProperty("--zoom", String(z)); w.style.setProperty("--inv", String(1 / z)); }
-      this.painted = { world: w, z, room, tight, hidden, compact };
+      this.painted = { world: w, z, room, tight, hidden, compact, untitled, hairline };
     }
     if (this.zoomLabel) {
       const text = `${Math.round(z * 100)}%`;
@@ -549,8 +560,21 @@ export class CanvasRuntime {
     else if (d.kind === "pan") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "pan", dx: Number(d.dx) || 0, dy: Number(d.dy) || 0 } });
     else if (d.kind === "escape") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "escape" } });
     else if (d.kind === "shift") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "shift", down: d.down === true } });
+    else if (d.kind === "space") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "space", down: d.down === true } });
+    // A tool key pressed in a page on the canvas. The canvas takes the keyboard back, so the next key reaches it too.
+    else if (d.kind === "tool" && this.view.interacting === host.itemId && this.view.focus.mode === "none") {
+      const tool = TOOLS.find((t) => t.key === d.key);
+      if (tool) { this.stage?.focus({ preventScroll: true }); this.dispatch({ type: "command", command: { kind: "select-tool", tool: tool.id } }); }
+    }
   };
 }
+
+/** Below this width on screen a frame title shows no more than an ellipsis. */
+const MIN_TITLE_PX = 40;
+
+/** The world width of a one-pixel frame outline, in steps of a quarter octave. It stays within 10% of a pixel, and a zoom
+ *  repaints every frame's outline only when it crosses a step, not on each frame of the gesture. */
+const hairlineAt = (z: number): number => 2 ** (Math.round(-Math.log2(z) * 4) / 4);
 
 export function hitTargetOf(el: EventTarget | null): HitTarget | "excluded" {
   const node = el instanceof Element ? el : null;

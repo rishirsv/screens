@@ -6,7 +6,7 @@ import { appImageCache, appSrcdocCache, imageDataUrl } from "./content.tsx";
 import { opening } from "./opening.ts";
 import { readItems, writeItems } from "./clipboard.ts";
 import {
-  HANDLES, PENCIL_COLORS, PRESENT_KEYS, PRESENT_PRELOAD, boundsOf, copyableItem, nextItem, PENCIL_SIZES, TOOLS, policyOf, presentFrame, presentIndex, presentThread, renderDocOf, selectedIds, slotBar, strokeBounds, strokePath,
+  HANDLES, PAN_KEYS, PENCIL_COLORS, PRESENT_KEYS, PRESENT_PRELOAD, boundsOf, copyableItem, nextItem, PENCIL_SIZES, TOOLS, policyOf, presentFrame, presentIndex, presentThread, renderDocOf, selectedIds, slotBar, strokeBounds, strokePath,
   type DisplayItem, type DisplayStroke, type FramePresentation, type PagesView, type ViewState,
 } from "../engine/index.ts";
 import { CanvasRuntime, hitTargetOf, isControl, isEditable, safeStore } from "./runtime.ts";
@@ -73,13 +73,13 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
       const tab = e.key === "Tab" && !mod && !control && nextItem(rt.view, rt.doc(), e.shiftKey) !== null;
       const presentKey = !control && rt.view.pages.view === "present" && rt.doc().layout !== "canvas" && e.key in PRESENT_KEYS;
       const duplicate = mod && !e.shiftKey && e.key.toLowerCase() === "d";
-      if (!editable && (presentKey || ((e.code === "ShiftLeft" || e.code === "ShiftRight") && !control) || tab || (arrow && !control) || (mod && (["=", "+", "-", "0", "1", "z", "Z", "a"].includes(e.key) || duplicate || (e.shiftKey && e.code === "KeyC") || e.code === "BracketLeft" || e.code === "BracketRight")) || ((e.key === "Backspace" || e.key === "Delete") && !mod))) e.preventDefault();
+      if (!editable && (presentKey || (PAN_KEYS.has(e.code) && !control) || tab || (arrow && !control) || (mod && (["=", "+", "-", "0", "1", "z", "Z", "a"].includes(e.key) || duplicate || (e.shiftKey && e.code === "KeyC") || e.code === "BracketLeft" || e.code === "BracketRight")) || ((e.key === "Backspace" || e.key === "Delete") && !mod))) e.preventDefault();
       // A held Mod+D makes one copy, not one per key repeat.
-      if (e.repeat && (duplicate || e.code === "ShiftLeft" || e.code === "ShiftRight")) return;
+      if (e.repeat && (duplicate || PAN_KEYS.has(e.code))) return;
       if (e.key === "?" && !mod && !editable && rt.view.pages.view !== "present" && shell.current.onShortcuts) { shell.current.onShortcuts(); return; }
       rt.dispatch({ type: "key-down", key: e.key, code: e.code, mod, shift: e.shiftKey, editable, control });
     };
-    // A mouse click on a toolbar button leaves keyboard focus on the canvas, so Shift and the arrows keep working.
+    // A mouse click on a toolbar button leaves keyboard focus on the canvas, so Space, Shift and the arrows keep working.
     const keepFocus = (e: MouseEvent) => { if ((e.target as Element).closest?.(".chrome button:not([data-allow-focus])")) e.preventDefault(); };
     const keyUp = (e: KeyboardEvent) => rt.dispatch({ type: "key-up", code: e.code });
     const blur = () => setTimeout(() => rt.dispatch({ type: "window-blur", activeFrameItem: rt.itemForActiveFrame() }), 0);
@@ -234,7 +234,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
   const sel = v.selection.kind === "items" ? v.selection.ids.map((id) => doc.items.find((it) => it.id === id)).filter((it) => !!it) : [];
   const box = pol.handles && sel.length > 1 && v.tool === "move" && v.focus.mode === "none" && !sel.some((it) => it!.removing)
     ? boundsOf(sel.map((it) => it!.rect)) : null;
-  const cursor = v.shiftPanning || v.tool === "hand" ? (g?.kind === "pan" ? "grabbing" : "grab") : v.tool === "pencil" || v.tool === "comment" ? "crosshair" : "default";
+  const cursor = v.holdPanning || v.tool === "hand" ? (g?.kind === "pan" ? "grabbing" : "grab") : v.tool === "pencil" || v.tool === "comment" ? "crosshair" : "default";
 
   return (
     <>
@@ -302,8 +302,8 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
         <div className="shell" role="toolbar" aria-label="Tools">
           <Grip label="Move toolbar" spot={toolsAt} open={SPOTS.filter((s) => s !== zoomAt && !pagesHold.includes(s))} onDock={setToolsSpot} />
           {TOOLS.filter((t) => t.available(v.capabilities) && (pol.marks || t.id === "move" || t.id === "hand")).map((t) => (
-            <button key={t.id} className="tool" aria-label={`${t.label} (${t.key.toUpperCase()})`} title={`${t.label} (${t.key.toUpperCase()})`}
-              aria-pressed={t.id === "hand" ? v.tool === "hand" || v.shiftPanning : v.tool === t.id && !v.shiftPanning}
+            <button key={t.id} className="tool" aria-label={`${t.label} (${t.key.toUpperCase()})`} title={t.id === "hand" ? "Hand (H, or hold Space)" : `${t.label} (${t.key.toUpperCase()})`}
+              aria-pressed={t.id === "hand" ? v.tool === "hand" || v.holdPanning : v.tool === t.id && !v.holdPanning}
               onClick={() => rt.dispatch({ type: "command", command: { kind: "select-tool", tool: t.id } })}>
               <Icon name={t.id} />
             </button>

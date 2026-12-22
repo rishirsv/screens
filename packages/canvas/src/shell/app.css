@@ -43,6 +43,8 @@ body { background: var(--window); color: var(--text); font: var(--text-md) / var
   font-size: var(--text-xs);
 }
 .world[data-compact-frame-titles] .frame-title > .kind { display: none; }
+/* Every frame is too narrow on screen for a readable title. The selected frame keeps its own, which Enter renames. */
+.world[data-untitled-frames] .frame:not(.selected) > .frame-title { display: none; }
 .world[data-compact-frame-titles] .frame-title > span:first-of-type:not(.spinner) {
   box-sizing: border-box;
   max-width: 100%;

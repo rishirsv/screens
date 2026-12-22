@@ -475,7 +475,7 @@ button {
   overflow: hidden;
   contain: strict;
   background: var(--frame-bg);
-  box-shadow: 0 0 0 calc(1px * var(--inv, 1)) var(--line);
+  box-shadow: 0 0 0 calc(1px * var(--hairline, 1)) var(--line);
 }
 
 .frame-surface > iframe,
