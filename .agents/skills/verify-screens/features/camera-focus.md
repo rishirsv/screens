@@ -1,10 +1,11 @@
 # Camera and focus
 
-A person pans with Hand, Shift-drag, the middle button or the wheel. They zoom with Cmd plus the wheel, the zoom buttons or the keyboard, and fit everything into view. Focus hides the other frames and returns to the previous view. Tall canvas objects start at the top, fitted to width up to 100%, so a large board stays readable and scrolls within its bounds. An agent can ask an open canvas to show or focus items. The canvas defers that while the person is busy. Camera moves never create a revision.
+A person pans with Hand, Space-drag, Shift-drag, the middle button or the wheel. They zoom with Cmd plus the wheel, the zoom buttons or the keyboard, and fit everything into view. Focus hides the other frames and returns to the previous view. Tall canvas objects start at the top, fitted to width up to 100%, so a large board stays readable and scrolls within its bounds. An agent can ask an open canvas to show or focus items. The canvas defers that while the person is busy. Camera moves never create a revision.
 
 ## Sub-features
 
-- `cam-pan`: Hand, Shift-drag and the wheel pan by the screen delta, with no revision.
+- `cam-pan`: Hand, Space-drag, Shift-drag and the wheel pan by the screen delta, with no revision.
+- `tool-keys-page`: after a click inside a live page, H, V and Space still switch tools and pan. A page that scrolls keeps Space.
 - `shift-pan-page`: Shift-drag pans at once after a click inside a selected live page, which takes keyboard focus. Releasing Shift gives the page the pointer again.
 - `minimap`: the map is off by default. Turn it on to see the canvas and navigate by click or drag. The choice survives a reload.
 - `cam-zoom`: zoom out and in around the centre; Cmd+0 goes to 100%; Fit all frames everything and turns auto-fit back on.
@@ -24,7 +25,7 @@ A person pans with Hand, Shift-drag, the middle button or the wheel. They zoom w
 
 ## How to get to it (user POV)
 
-- Press H or hold Shift and drag. Use the zoom buttons or Cmd+wheel. Select a frame and use Focus in the toolbar to enter or exit focus. The top-right Exit focus action and Escape also exit focus.
+- Press H, or hold Space or Shift, and drag. Use the zoom buttons or Cmd+wheel. Select a frame and use Focus in the toolbar to enter or exit focus. The top-right Exit focus action and Escape also exit focus.
 - Click the map icon in the zoom controls. Click the overview to jump or drag the viewport outline to pan.
 - An agent calls `show_items`, `focus_item`, `get_view` and `open_screen`.
 
@@ -40,11 +41,11 @@ tool move
 drag bg by 40,0 --shift
 expect view.camera.x=+-60
 wheel 0,100
-expect view.camera.y=+-150 view.tool=move view.shiftPanning=false doc.rev=+0
+expect view.camera.y=+-150 view.tool=move view.holdPanning=false doc.rev=+0
 drag bg by 40,0 --space
-expect view.camera.x=+-60 view.camera.y=+-150 view.shiftPanning=false doc.rev=+0
+expect view.camera.x=+-20 view.camera.y=+-150 view.holdPanning=false doc.rev=+0
 drag @A.title by 40,0 --shift
-expect view.camera.x=+-20 doc.@A.x=0 view.tool=move view.shiftPanning=false doc.rev=+0
+expect view.camera.x=+20 doc.@A.x=0 view.tool=move view.holdPanning=false doc.rev=+0
 drag @A.title by 40,0
 expect doc.@A.x=40 doc.rev=+1 storage.rev=doc.rev
 ```
@@ -57,7 +58,24 @@ inside @A click body
 expect view.interacting=@A frames.@A.input=page
 mark
 drag @A by 60,0 --shift
-expect view.camera.x=+60 doc.@A.x=0 doc.rev=+0 view.shiftPanning=false frames.@A.input=page
+expect view.camera.x=+60 doc.@A.x=0 doc.rev=+0 view.holdPanning=false frames.@A.input=page
+```
+
+```screens id=tool-keys-page
+add_object title=A files=fixture:plain x=0 y=0 width=800 height=600 as=@A
+zoom 100
+click @A
+inside @A click body
+expect view.interacting=@A frames.@A.input=page
+mark
+drag @A by 60,0 --space
+expect view.camera.x=+60 doc.@A.x=0 doc.rev=+0 view.holdPanning=false frames.@A.input=page
+key h
+expect view.tool=hand
+drag @A by 40,0
+expect view.camera.x=+100 doc.@A.x=0 doc.rev=+0
+key v
+expect view.tool=move
 ```
 
 ```screens id=cam-zoom

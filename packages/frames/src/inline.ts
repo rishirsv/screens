@@ -206,9 +206,10 @@ const sy=top?!/hidden|clip/.test(cs.overflowY):/auto|scroll|overlay/.test(cs.ove
 if(sy&&dy&&(dy>0?n.scrollTop+n.clientHeight<n.scrollHeight-1:n.scrollTop>0))return true;if(sx&&dx&&(dx>0?n.scrollLeft+n.clientWidth<n.scrollWidth-1:n.scrollLeft>0))return true}return false};
 addEventListener("wheel",(e)=>{if(e.ctrlKey||e.metaKey){e.preventDefault();p({kind:"zoom",x:e.clientX,y:e.clientY,dy:e.deltaY,pinch:e.ctrlKey&&!e.metaKey});return}
 const k=e.deltaMode===1?16:e.deltaMode===2?innerHeight:1,dx=e.deltaX*k,dy=e.deltaY*k;if(room(e.target,dx,dy))return;e.preventDefault();p({kind:"pan",dx,dy})},{passive:false,capture:true});
+const field=(t)=>t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 addEventListener("keydown",(e)=>{if(ed){e.stopPropagation();if(e.key==="Escape"){e.preventDefault();finish(false)}else if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();finish(true)}return}
 // A form control or the page's own editable text keeps its keys: arrows move its caret and undo is its own.
-const t=e.target;if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))){if(e.key==="Escape")p({kind:"escape"});return}
+if(field(e.target)){if(e.key==="Escape")p({kind:"escape"});return}
 // Shift held over the canvas pans it. The canvas cannot see keys pressed in here, so the page reports Shift.
 if(e.key==="Shift"&&!e.repeat){p({kind:"shift",down:true});return}
 // Arrow keys nudge the selection, ten pixels with Shift. A run of presses is reported once it pauses, as one move.
@@ -221,8 +222,12 @@ if((e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==="z"){e.preventDefaul
 if((e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==="d"){e.preventDefault();if(!e.repeat)p({kind:"duplicate"});return}
 if(e.key==="Escape")p({kind:"escape"})},true);
 // A right-click opens the canvas menu, unless the page has its own, or the browser's is needed for selected or editable text.
-const own=(t)=>ed||(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))||!getSelection().isCollapsed;
+const own=(t)=>ed||field(t)||!getSelection().isCollapsed;
 addEventListener("contextmenu",(e)=>{if(e.defaultPrevented||own(e.target))return;e.preventDefault();p({kind:"menu",x:e.clientX,y:e.clientY})});
 // Mod+C with no text selected copies the design. The canvas owns that clipboard entry.
 addEventListener("copy",(e)=>{if(e.defaultPrevented||own(e.target))return;p({kind:"copy"})});
-addEventListener("keyup",(e)=>{if(e.key==="Shift")p({kind:"shift",down:false})},true);})();`;
+// Space and the tool keys, unless the page used the key itself. A page that scrolls keeps Space for scrolling, as it keeps the wheel.
+addEventListener("keydown",(e)=>{const t=e.target;if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||ed||field(t))return;
+if(e.key===" "){if((t===document.body||t===document.documentElement)&&!room(t,0,1)&&!room(t,0,-1)){e.preventDefault();if(!e.repeat)p({kind:"space",down:true})}return}
+if(!e.repeat&&/^[vhcp]$/i.test(e.key))p({kind:"tool",key:e.key.toLowerCase()})});
+addEventListener("keyup",(e)=>{if(e.key==="Shift")p({kind:"shift",down:false});else if(e.key===" ")p({kind:"space",down:false})},true);})();`;

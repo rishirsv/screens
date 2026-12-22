@@ -45,7 +45,7 @@ export interface CommentDraft extends ThreadPosition { readonly id: ThreadId }
 export interface StrokeDraft { readonly id: StrokeId; readonly anchor: StrokeAnchor; readonly points: readonly StrokePoint[]; readonly color: string; readonly size: number }
 
 export type Gesture =
-  | { readonly kind: "pan"; readonly pointerId: number; readonly origin: Point; readonly last: Point; readonly moved: boolean; readonly onClick: { readonly kind: "clear" } | { readonly kind: "select"; readonly itemId: ItemId } | { readonly kind: "next-slide" } }
+  | { readonly kind: "pan"; readonly pointerId: number; readonly origin: Point; readonly last: Point; readonly moved: boolean; readonly onClick: { readonly kind: "clear" } | { readonly kind: "select" | "toggle"; readonly itemId: ItemId } | { readonly kind: "next-slide" } }
   | { readonly kind: "item-drag"; readonly pointerId: number; readonly gestureId: string; readonly origin: Point; readonly leadId: ItemId; readonly clickReduces: boolean;
       readonly initial: ReadonlyMap<ItemId, Point>; readonly leadRect: Rect; readonly targets: readonly Rect[]; readonly dragging: boolean;
       readonly preview: ReadonlyMap<ItemId, Placement> | null; readonly guides: readonly Guide[]; readonly lastBroadcastAt: number; readonly unsent: boolean;
@@ -85,7 +85,7 @@ export interface ViewState {
   readonly animation: CameraAnimation | null;
   readonly focus: FocusState;
   readonly tool: ToolId;
-  readonly shiftPanning: boolean;
+  readonly holdPanning: boolean;
   readonly pencil: { readonly color: string; readonly size: PencilSize };
   readonly selection: Selection;
   readonly interacting: ItemId | null;
@@ -118,7 +118,7 @@ export type CanvasInput =
   | { readonly type: "key-down"; readonly key: string; readonly code: string; readonly mod: boolean; readonly shift: boolean; readonly editable: boolean; readonly control: boolean }
   | { readonly type: "key-up"; readonly code: string }
   | { readonly type: "window-blur"; readonly activeFrameItem: ItemId | null }
-  | { readonly type: "bridge"; readonly itemId: ItemId; readonly msg: { readonly kind: "pointer"; readonly x: number; readonly y: number } | { readonly kind: "zoom"; readonly x: number; readonly y: number; readonly dy: number; readonly pinch: boolean } | { readonly kind: "pan"; readonly dx: number; readonly dy: number } | { readonly kind: "escape" } | { readonly kind: "shift"; readonly down: boolean } }
+  | { readonly type: "bridge"; readonly itemId: ItemId; readonly msg: { readonly kind: "pointer"; readonly x: number; readonly y: number } | { readonly kind: "zoom"; readonly x: number; readonly y: number; readonly dy: number; readonly pinch: boolean } | { readonly kind: "pan"; readonly dx: number; readonly dy: number } | { readonly kind: "escape" } | { readonly kind: "shift"; readonly down: boolean } | { readonly kind: "space"; readonly down: boolean } }
   | { readonly type: "tick"; readonly now: number }
   | { readonly type: "camera-settled" }
   | { readonly type: "resize"; readonly viewport: Size }
@@ -223,7 +223,7 @@ export const ESCAPE_CHAIN = ["cancel-gesture", "clear-stroke-selection", "clear-
 export function initialViewState(o: { viewport: Size; pointer: "fine" | "coarse"; dpr: number; theme: "light" | "dark" }): ViewState {
   return {
     viewport: o.viewport, pointer: o.pointer, dpr: o.dpr, theme: o.theme, camera: { x: 0, y: 0, z: 1 }, autoFit: true, moving: false, animation: null,
-    focus: { mode: "none" }, tool: "move", shiftPanning: false, pencil: { color: defaultInk(o.theme), size: 6 },
+    focus: { mode: "none" }, tool: "move", holdPanning: false, pencil: { color: defaultInk(o.theme), size: 6 },
     selection: { kind: "items", ids: [] }, interacting: null, gesture: null, wheel: { dx: 0, dy: 0, zoom: 0, anchor: { x: 0, y: 0 }, scheduled: false },
     editing: null, comment: { draft: null, activeThreadId: null, parkedDraft: null, showResolved: false, expanded: false, panelOpen: false, editingCommentId: null, composing: false, restore: null }, deferredCommand: null, capabilities: { comments: true }, following: null,
     pages: SCROLL, sidePanel: 0,
@@ -306,9 +306,9 @@ function stepInner(s: ViewState, input: CanvasInput, doc: BaseDoc, env: Env, fx:
     case "resize": return reconcile({ ...s, viewport: input.viewport }, shownDocOf(doc, s.pages.view, input.viewport.width));
     case "document-changed": return reconcile(s, doc, fx);
     case "key-down": return keyDown(s, input, doc, env, fx);
-    case "key-up": return (input.code === "ShiftLeft" || input.code === "ShiftRight") ? { ...s, shiftPanning: false } : s;
+    case "key-up": return PAN_KEYS.has(input.code) ? { ...s, holdPanning: false } : s;
     case "window-blur": {
-      let n: ViewState = { ...s, shiftPanning: false };
+      let n: ViewState = { ...s, holdPanning: false };
       // Focus moving into a live page means the person is using it, but only under Move (POINTER_HAND_PEN_SPEC §3).
       if (input.activeFrameItem && doc.byId.has(input.activeFrameItem) && s.tool === "move" && !s.gesture) n = { ...n, interacting: input.activeFrameItem };
       return n;
@@ -318,8 +318,11 @@ function stepInner(s: ViewState, input: CanvasInput, doc: BaseDoc, env: Env, fx:
       if (!it) return s;
       const m = input.msg;
       if (m.kind === "pointer") return s.tool === "move" ? { ...s, interacting: input.itemId } : s;
-      // Shift pressed while a live page has keyboard focus. A focused page keeps Shift for selecting its own pieces.
-      if (m.kind === "shift") return presenting(s, doc) || (s.focus.mode === "focused" && s.focus.itemId === input.itemId) ? s : { ...s, shiftPanning: m.down };
+      // Shift or Space pressed while a live page has keyboard focus. A focused page keeps Shift for selecting its own pieces.
+      if (m.kind === "shift" || m.kind === "space") {
+        const kept = m.kind === "shift" && s.focus.mode === "focused" && s.focus.itemId === input.itemId;
+        return presenting(s, doc) || kept ? s : { ...s, holdPanning: m.down };
+      }
       if (m.kind === "escape") {
         fx.push({ type: "blur-active" });
         const n = { ...s, interacting: null };
@@ -390,14 +393,15 @@ function pointerDown(s0: ViewState, i: Extract<CanvasInput, { type: "pointer-dow
   }
   const unselectedSurface = t.kind === "item" && t.part === "surface" && !selectedIds(s).includes(t.itemId);
   // Pins sit above frames and strokes, so in every tool, Hand included, a primary press on a pin is a pin press: a click
-  // opens it, a drag moves it. Only Shift and the middle button still pan.
-  if (t.kind === "thread" && i.button === 0 && !s.shiftPanning) return startPinDrag(s, i.p, t.threadId, doc, fx);
+  // opens it, a drag moves it. Only Space, Shift and the middle button still pan.
+  if (t.kind === "thread" && i.button === 0 && !s.holdPanning) return startPinDrag(s, i.p, t.threadId, doc, fx);
   // On a page in the scroll view, Move selects and a drag pans: pages are placed by order, never dragged.
   const pagePan = s.tool === "move" && t.kind === "item" && pol.drag === "pan" && s.focus.mode === "none";
-  if (i.button === 1 || s.shiftPanning || pagePan || (i.button === 0 && (s.tool === "hand" || (s.tool === "move" && touch && (t.kind === "background" || unselectedSurface))))) {
+  if (i.button === 1 || s.holdPanning || pagePan || (i.button === 0 && (s.tool === "hand" || (s.tool === "move" && touch && (t.kind === "background" || unselectedSurface))))) {
     fx.push({ type: "capture", pointerId: i.p.pointerId });
     return { ...s, gesture: { kind: "pan", pointerId: i.p.pointerId, origin: i.p.client, last: i.p.client, moved: false,
-      onClick: t.kind === "item" && (touch || pagePan) ? { kind: "select", itemId: t.itemId } : { kind: "clear" } } };
+      onClick: t.kind !== "item" ? { kind: "clear" } : i.shift && i.button === 0 && s.tool === "move" && s.focus.mode === "none" ? { kind: "toggle", itemId: t.itemId }
+        : touch || pagePan ? { kind: "select", itemId: t.itemId } : { kind: "clear" } } };
   }
   if (i.button !== 0) return s;
   if (s.comment.activeThreadId) s = { ...s, comment: closedComment(s) };
@@ -627,6 +631,11 @@ function gestureEnd(s: ViewState, g: Gesture, doc: BaseDoc, env: Env, fx: Effect
     case "pan":
       if (g.moved) return done;
       if (g.onClick.kind === "next-slide") return presentStep(done, doc, "next");
+      // Shift pans when it drags. A Shift-click adds the item to the selection, or takes it out.
+      if (g.onClick.kind === "toggle") {
+        const id = g.onClick.itemId, ids = selectedIds(s);
+        return { ...done, selection: items(ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]) };
+      }
       return g.onClick.kind === "select" ? { ...done, selection: items([g.onClick.itemId]) } : { ...done, selection: items([]) };
     case "item-drag": {
       if (!g.dragging) return g.clickReduces ? { ...done, selection: items([g.leadId]) } : done;
@@ -841,6 +850,9 @@ function escape(s: ViewState, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
   return selectTool(s, "move");
 }
 
+/** Held to pan with any tool. Releasing returns to the tool in use. */
+export const PAN_KEYS: ReadonlySet<string> = new Set(["Space", "ShiftLeft", "ShiftRight"]);
+
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 /** Arrow steps: 1 world unit, 10 with Shift; panning moves the view 40 px, 200 with Shift. */
 export const NUDGE = 1, NUDGE_SHIFT = 10, KEY_PAN_PX = 40, KEY_PAN_SHIFT_PX = 200;
@@ -874,7 +886,7 @@ function keyDown(s: ViewState, k: Extract<CanvasInput, { type: "key-down" }>, do
     const to = !k.mod ? PRESENT_KEYS[k.key] : undefined;
     return to ? presentStep(s, doc, to) : s;
   }
-  if (k.code === "ShiftLeft" || k.code === "ShiftRight") return s.shiftPanning ? s : { ...s, shiftPanning: true };
+  if (PAN_KEYS.has(k.code)) return s.holdPanning ? s : { ...s, holdPanning: true };
   if (k.key === "Escape") return escape(s, doc, env, fx);
   const arrow = ARROWS[k.key];
   if (arrow) {
@@ -1092,7 +1104,7 @@ function pagesView(s: ViewState, view: PagesView, doc: BaseDoc, env: Env, fx: Ef
   const r = pageRect("slides", doc.items.findIndex((x) => x.id === start));
   const rect = { x: r.x, y: r.y, w: r.width, h: r.height };
   n = { ...selectTool(n, "move"), pages: { view: "present", restore }, focus: { mode: "focused", itemId: start, restore }, autoFit: true,
-    selection: items([start]), interacting: null, animation: null, shiftPanning: false, comment: { ...closedComment(n), draft: null, parkedDraft: null, panelOpen: false, restore: s.comment } };
+    selection: items([start]), interacting: null, animation: null, holdPanning: false, comment: { ...closedComment(n), draft: null, parkedDraft: null, panelOpen: false, restore: s.comment } };
   return { ...n, camera: fitExact(rect, n.viewport) };
 }
 
@@ -1184,7 +1196,7 @@ export interface FramePresentation {
   readonly hiddenByFocus: boolean; readonly input: "shield" | "page"; readonly showActions: boolean;
 }
 /**
- * The page takes pointer input only when it is a ready live snapshot, Shift is not held, and it is interacting or the
+ * The page takes pointer input only when it is a ready live snapshot, no pan key is held, and it is interacting or the
  * Move tool is active and it is the sole selection or the focused item. Everything else gets the shield.
  */
 export function presentFrame(item: { readonly id: ItemId; readonly kind: string; readonly width: number; readonly removing: boolean }, s: ViewState, ready: boolean): FramePresentation {
@@ -1194,7 +1206,7 @@ export function presentFrame(item: { readonly id: ItemId; readonly kind: string;
   const focused = focusedId === item.id;
   // Only the scroll view (every canvas is in it) lets a page take input: in the grid a press reorders or opens, and Present steps.
   const page = item.kind === "html-snapshot" && ready && !item.removing && s.gesture === null && s.pages.view === "scroll" &&
-    !s.shiftPanning && (s.interacting === item.id || (s.tool === "move" && ((selected && ids.length === 1) || focused)));
+    !s.holdPanning && (s.interacting === item.id || (s.tool === "move" && ((selected && ids.length === 1) || focused)));
   return {
     selected: selected && ids.length === 1, multiSelected: selected && ids.length > 1, interacting: s.interacting === item.id, focused,
     hiddenByFocus: focusedId !== null && !focused, input: page ? "page" : "shield",

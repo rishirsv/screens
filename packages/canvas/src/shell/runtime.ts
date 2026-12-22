@@ -7,6 +7,7 @@ import {
   type DisplayItem,
   HANDLES, baseDocOf, initialViewState, intersects, presentIndex, rankLiveFrames, shownDocOf, scrollRect, storedScrollViewport, step, viewportWorldRect, CAMERA_SETTLE_MS, READY_RETRY_MS,
   type BaseDoc, type CanvasInput, type DroppedImage, type Env, type ViewState, type ViewCommand, type HitTarget, type Handle,
+  TOOLS,
 } from "../engine/index.ts";
 import { anchorOf } from "./presence.ts";
 import { imageDataUrl } from "./content.tsx";
@@ -549,6 +550,12 @@ export class CanvasRuntime {
     else if (d.kind === "pan") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "pan", dx: Number(d.dx) || 0, dy: Number(d.dy) || 0 } });
     else if (d.kind === "escape") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "escape" } });
     else if (d.kind === "shift") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "shift", down: d.down === true } });
+    else if (d.kind === "space") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "space", down: d.down === true } });
+    // A tool key pressed in a page on the canvas. The canvas takes the keyboard back, so the next key reaches it too.
+    else if (d.kind === "tool" && this.view.interacting === host.itemId && this.view.focus.mode === "none") {
+      const tool = TOOLS.find((t) => t.key === d.key);
+      if (tool) { this.stage?.focus({ preventScroll: true }); this.dispatch({ type: "command", command: { kind: "select-tool", tool: tool.id } }); }
+    }
   };
 }
 

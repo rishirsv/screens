@@ -5,6 +5,7 @@ With the Move tool a person selects frames, drags one or several, snaps them to 
 ## Sub-features
 
 - `sel-click`: a click selects, giving a ring and the Focus action; the page takes the pointer. A click on the background clears it.
+- `sel-shift`: a Shift-click adds a frame to the selection or takes it out. A Shift-drag still pans.
 - `sel-marquee`: a background drag selects every frame it intersects. Escape mid-drag cancels it.
 - `drag-commit`: a drag shows pending until the commit, then commits one `moveItems` at the start plus the screen delta divided by zoom.
 - `drag-threshold`: a press that wobbles less than 5 screen px selects a frame without moving it, even zoomed out. Moving 5 px or more starts the move.
@@ -24,6 +25,21 @@ click @A
 expect view.selection=[@A] dom.@A.selected=true frames.@A.input=page context.view.selection has @A
 click bg
 expect view.selection=[]
+```
+
+```screens id=sel-shift
+add_object title=A files=fixture:plain x=0 y=0 height=300 as=@A
+add_object title=B files=fixture:plain x=500 y=0 height=300 as=@B
+click @A
+mark
+click @B --shift
+expect view.selection=[@A,@B] doc.rev=+0
+drag bg by 40,0 --shift
+expect view.camera.x=+40 doc.rev=+0
+click @A
+click @B --shift
+click @A --shift
+expect view.selection=[@B]
 ```
 
 ```screens id=sel-marquee
