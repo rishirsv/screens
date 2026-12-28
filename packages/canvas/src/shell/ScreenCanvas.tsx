@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { currentPosterHash } from "@screens/core";
+import { currentPosterHash, savedKey } from "@screens/core";
 import type { ScreenClient } from "@screens/client";
-import { inlineBundle, HOST_CSP } from "@screens/frames/inline";
+import { inlineBundle, HOST_CSP, withSaved } from "@screens/frames/inline";
 import { appImageCache, appSrcdocCache, imageDataUrl } from "./content.tsx";
 import { opening } from "./opening.ts";
 import { readItems, writeItems } from "./clipboard.ts";
@@ -14,6 +14,7 @@ import { Icon } from "./icons.tsx";
 import { dockAt, Grip, SPOTS, useDock, type DockSpot } from "./Dock.tsx";
 import { CommentLayer, CommentOverlay, CommentsPanel } from "./Comments.tsx";
 import { PieceEditor } from "./Layers.tsx";
+import { Compare, InteractPanel, Timeline, useComparing, useTimeline } from "./Interact.tsx";
 import { CopyPrompt } from "./CopyPrompt.tsx";
 import { Minimap } from "./Minimap.tsx";
 import { Filmstrip } from "./Filmstrip.tsx";
@@ -179,11 +180,28 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
   // On a wide canvas an open side panel takes its own strip, so a focused object fits beside it instead of under it.
   // Only an HTML object has layers, so a focused image keeps the full width.
   const hasLayers = !focusId || st.committed?.items[focusId]?.kind === "html-snapshot";
-  const sidePanel = compactCanvas ? null : commentsOpen ? "--panel-width" : layersOpen && hasLayers ? "--inspector-width" : null;
+  // The side follows the pointer: Move edits layers, Interact tries the design. Other tools keep the side that was open.
+  const lastSide = useRef<"layers" | "interact">("layers");
+  if (v.tool === "move" || v.tool === "interact") lastSide.current = v.tool === "move" ? "layers" : "interact";
+  const side = lastSide.current;
+  const [interactOpen, setInteractOpen] = useState(true);
+  useEffect(() => { if (v.tool === "interact") setInteractOpen(rt.view.viewport.width > 700); }, [v.tool, focusId]);
+  const sideOpen = side === "interact" ? interactOpen : layersOpen;
+  const toggleSide = (to: "layers" | "interact") => {
+    const showing = side === to && sideOpen && !commentsOpen;
+    if (commentsOpen) toggleComments();
+    if (side !== to || (showing ? false : v.tool !== "move" && v.tool !== "interact")) rt.dispatch({ type: "command", command: { kind: "select-tool", tool: to === "layers" ? "move" : "interact" } });
+    if (to === "interact") setInteractOpen(!showing); else if (layersOpen === showing) toggleLayers();
+  };
+  const trying = focusId !== null && hasLayers && side === "interact" && v.pages.view !== "present";
+  const timeline = useTimeline(rt, trying ? focusId : null) && !(compactCanvas && sideOpen), comparing = useComparing(rt);
+  const [timelineHeight, setTimelineHeight] = useState(0);
+  const sidePanel = compactCanvas ? null : commentsOpen || (trying && sideOpen) ? "--panel-width" : layersOpen && hasLayers && !trying ? "--inspector-width" : null;
+  const sheet = compactCanvas && trying && sideOpen && !commentsOpen ? Math.round(v.viewport.height * SHEET) : 0;
   useLayoutEffect(() => {
     const tokens = getComputedStyle(stageRef.current!), px = (name: string) => parseFloat(tokens.getPropertyValue(name)) || 0;
-    rt.dispatch({ type: "side-panel", width: sidePanel ? px(sidePanel) + px("--chrome-inset") : 0 });
-  }, [rt, sidePanel]);
+    rt.dispatch({ type: "side-panel", width: sidePanel ? px(sidePanel) + px("--chrome-inset") : 0, height: sheet || (timelineHeight ? timelineHeight + px("--chrome-inset") : 0) });
+  }, [rt, sidePanel, sheet, timelineHeight]);
   // The filmstrip accompanies a focused slide. Hiding it is the person's choice and holds across Screens.
   const [filmOpen, setFilmOpen] = useState(() => { try { return localStorage.getItem("screens.filmstrip") !== "0"; } catch { return true; } });
   const toggleFilm = () => { setFilmOpen(!filmOpen); try { localStorage.setItem("screens.filmstrip", filmOpen ? "0" : "1"); } catch { /* ignore */ } };
@@ -264,6 +282,8 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
       </div>
 
       <CommentOverlay rt={rt} doc={doc} view={v} />
+      {comparing && <Compare rt={rt} />}
+      {timeline && <Timeline key={focusId} rt={rt} itemId={focusId!} onHeight={setTimelineHeight} />}
 
       {st.committed && base.items.length === 0 && !hasCanvasAnnotations && !st.roster.some((p) => p.incoming) && (
         <div className="screens-center"><div className="empty-state"><Icon name="layout" /><h2>{base.layout === "slides" ? "Empty presentation" : base.layout === "a4" ? "Empty document" : "Empty canvas"}</h2>
@@ -301,7 +321,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
       <div className="chrome screens-stack screens-tools" data-dock={toolsAt}>
         <div className="shell" role="toolbar" aria-label="Tools">
           <Grip label="Move toolbar" spot={toolsAt} open={SPOTS.filter((s) => s !== zoomAt && !pagesHold.includes(s))} onDock={setToolsSpot} />
-          {TOOLS.filter((t) => t.available(v.capabilities) && (pol.marks || t.id === "move" || t.id === "hand")).map((t) => (
+          {TOOLS.filter((t) => t.available(v.capabilities) && (pol.marks || t.id === "move" || t.id === "interact" || t.id === "hand")).map((t) => (
             <button key={t.id} className="tool" aria-label={`${t.label} (${t.key.toUpperCase()})`} title={t.id === "hand" ? "Hand (H, or hold Space)" : `${t.label} (${t.key.toUpperCase()})`}
               aria-pressed={t.id === "hand" ? v.tool === "hand" || v.holdPanning : v.tool === t.id && !v.holdPanning}
               onClick={() => rt.dispatch({ type: "command", command: { kind: "select-tool", tool: t.id } })}>
@@ -361,10 +381,8 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
           {!presenting && focusId && <>
             <div className="screens-focus-actions" role="group" aria-label="Focus controls">
               {base.layout === "slides" && <button className="button" aria-label="Slides" title="Slides" aria-expanded={filmOpen} onClick={toggleFilm}><Icon name="presentation" /><span>Slides</span></button>}
-              {editId && <button className="button" aria-label="Layers" title="Layers" aria-expanded={layersOpen && !commentsOpen} onClick={() => {
-                if (commentsOpen) toggleComments();
-                if (!commentsOpen || !layersOpen) toggleLayers();
-              }}><Icon name="panel" /><span>Layers</span></button>}
+              {editId && <button className="button" aria-label="Layers" title="Layers" aria-expanded={side === "layers" && layersOpen && !commentsOpen} onClick={() => toggleSide("layers")}><Icon name="panel" /><span>Layers</span></button>}
+              {editId && <button className="button" aria-label="Interact" title="Interact (I)" aria-expanded={side === "interact" && interactOpen && !commentsOpen} onClick={() => toggleSide("interact")}><Icon name="interact" /><span>Interact</span></button>}
               <button className="button" aria-label="Exit focus" title="Exit focus (Esc)" onClick={() => rt.dispatch({ type: "command", command: { kind: "exit-focus" } })}><Icon name="x" /><span>Exit focus</span></button>
             </div>
             <span className="shell-divider" />
@@ -372,7 +390,8 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
           <button className="button screens-comments-toggle" aria-label="Comments" title="Comments" aria-controls="screens-comments" aria-expanded={commentsOpen} onClick={toggleComments}><Icon name="comment" />{base.threads.filter((t) => !t.resolved && (!presenting || (t.anchor.kind === "item" && t.anchor.itemId === focusId))).length || ""}</button>
         </div>
         {!presenting && st.roster.length > 0 && <PresenceRoster rt={rt} roster={st.roster} skew={st.rosterSkew} items={doc.items} following={v.following} hidden={rt.hiddenParticipants} />}
-        {!presenting && editId && <PieceEditor key={editId} rt={rt} itemId={editId} panel={focusId !== null && layersOpen && !commentsOpen} />}
+        {!presenting && editId && v.tool !== "interact" && !trying && <PieceEditor key={editId} rt={rt} itemId={editId} panel={focusId !== null && layersOpen && !commentsOpen} />}
+        {trying && sideOpen && !commentsOpen && <InteractPanel key={focusId} rt={rt} itemId={focusId!} onClose={() => setInteractOpen(false)} />}
         {commentsOpen && <CommentsPanel rt={rt} doc={base} view={v} />}
       </div>
 
@@ -437,14 +456,14 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
   const [loadedPoster, setLoadedPoster] = useState<{ src: string; width: number; height: number } | null>(null);
   const saved = savedItem?.kind === "html-snapshot" && savedItem.contentVersion === item.contentVersion ? savedItem : null;
   const surfaceRef = useRef<HTMLDivElement>(null);
-  const size = saved ? `${saved.width}x${saved.height}` : null;
-  const posterKey = saved ? `${saved.contentVersion}:${size}` : null;
+  const size = saved ? `${saved.width}x${saved.height}` : null, values = savedKey(saved?.saved);
+  const posterKey = saved ? `${saved.contentVersion}:${size}:${values}` : null;
   const sizedHash = renderedPoster?.key === posterKey ? renderedPoster.hash : null;
   const imageHash = item.kind === "reference-image" ? item.assetHash : sizedHash ?? item.posterHash;
   const cachedContentUrl = bridge && imageHash && !(item.kind === "reference-image" && item.sync !== "committed") ? appImageCache.get(imageHash) : null;
   const contentUrl = cachedContentUrl ?? (content?.hash === imageHash ? content.url : null);
   const posterSrc = imageHash ? (bridge ? contentUrl : `/content/${imageHash}`) : !bridge && saved
-    ? `/poster/${rt.client.screenId}/${item.id}/${saved.contentVersion}?s=${saved.width}x${saved.height}` : null;
+    ? `/poster/${rt.client.screenId}/${item.id}/${saved.contentVersion}?s=${saved.width}x${saved.height}${values && `&k=${values}`}` : null;
   // Allow for rounding to a whole image pixel when comparing a reduced poster with its frame.
   const posterLoaded = loadedPoster !== null && loadedPoster.src === posterSrc;
   const posterFits = posterLoaded && Math.abs(loadedPoster.width * item.height - loadedPoster.height * item.width) <= Math.max(item.width, item.height);
@@ -508,12 +527,15 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
     void run().catch(() => { opening?.mark("bundle.failed", { itemId: item.id, gen }); if (active) setSrcdoc(null); });
     return () => { active = false; };
   }, [version, rt]);
+  // A page starts with the values saved when it mounted. Values kept later reach it as messages, so it never reloads for them.
+  const srcDoc = useRef<{ key: string; html: string } | null>(null), mount = `${item.contentVersion}:${gen}`;
+  if (resolvedSrcdoc !== null && srcDoc.current?.key !== mount) srcDoc.current = { key: mount, html: withSaved(resolvedSrcdoc, saved?.saved) };
   const [kept, setKept] = useState<HostSource | null>(null);
   let surface: ReactNode = null, current: HostSource | null = null;
   if (item.kind === "reference-image" && item.assetHash) surface = <img src={(item.sync !== "committed" && rt.localImage(item.assetHash)) || (bridge ? contentUrl ?? undefined : `/content/${item.assetHash}`)} alt="" draggable={false} />;
   else {
-    const key = `${item.contentVersion}:${gen}`;
-    const source: HostSource | null = bridge ? (live && resolvedSrcdoc !== null ? { key, srcDoc: resolvedSrcdoc } : null)
+    const key = mount;
+    const source: HostSource | null = bridge ? (live && resolvedSrcdoc !== null && srcDoc.current?.key === mount ? { key, srcDoc: srcDoc.current.html } : null)
       : live && frameOrigin && frameCapability && item.contentVersion ? { key, src: `${frameOrigin}/host/${rt.client.screenId}/${item.id}/${item.contentVersion}?gen=${gen}&cap=${frameCapability}` } : null;
     current = load === "ready" ? source : null;
     // An edit loads the new version under the one on screen, and swaps when it is ready: the page never blinks to its poster.
@@ -562,6 +584,9 @@ const FrameView = memo(function FrameView({ rt, item, p, z, live, load, gen, fra
   a.page === b.page && a.preload === b.preload &&
   a.frameOrigin === b.frameOrigin && a.frameCapability === b.frameCapability && a.rt === b.rt &&
   (Object.keys(a.p) as (keyof FramePresentation)[]).every((k) => a.p[k] === b.p[k]));
+
+/** The share of a narrow window the Interact panel covers, as in app.css. */
+const SHEET = 0.46;
 
 /** One live page: the frame origin's host URL, or in the MCP App the inlined document. */
 interface HostSource { readonly key: string; readonly src?: string; readonly srcDoc?: string }

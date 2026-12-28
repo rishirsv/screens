@@ -31,7 +31,7 @@ export function createExports(o: { readonly read: (hash: string) => Uint8Array |
   const ready = new Map<string, ReadyExport>();
   const fail = (code: "invalid" | "limit" | "not-found", message: string) => Object.assign(new Error(message), { code });
 
-  const pageOf = (it: CanvasItem): PageSource => it.kind === "html-snapshot" ? { entry: it.entry, manifest: it.assetManifest, read: o.read } : imagePage(it, o.read);
+  const pageOf = (it: CanvasItem): PageSource => it.kind === "html-snapshot" ? { entry: it.entry, manifest: it.assetManifest, read: o.read, saved: it.saved } : imagePage(it, o.read);
 
   async function png(doc: ScreenDoc, it: CanvasItem): Promise<Uint8Array> {
     let out: Uint8Array | null = null;
@@ -47,7 +47,7 @@ export function createExports(o: { readonly read: (hash: string) => Uint8Array |
 
   function html(it: CanvasItem): Uint8Array {
     const p = pageOf(it);
-    return Buffer.from(standalonePage(it.title, p.entry, p.manifest, p.read).html, "utf8");
+    return Buffer.from(standalonePage(it.title, p.entry, p.manifest, p.read, p.saved).html, "utf8");
   }
 
   return {

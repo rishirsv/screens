@@ -1,10 +1,11 @@
 // The one tool list. The toolbar, keymap and labels derive from it.
 
-export type ToolId = "move" | "hand" | "pencil" | "comment";
+export type ToolId = "move" | "interact" | "hand" | "pencil" | "comment";
 export interface ToolDef { readonly id: ToolId; readonly key: string; readonly label: string; readonly available: (c: { comments: boolean }) => boolean }
 
 export const TOOLS: readonly ToolDef[] = [
   { id: "move", key: "v", label: "Move", available: () => true },
+  { id: "interact", key: "i", label: "Interact", available: () => true },
   { id: "hand", key: "h", label: "Hand", available: () => true },
   { id: "comment", key: "c", label: "Comment", available: (c) => c.comments },
   { id: "pencil", key: "p", label: "Pencil", available: () => true },

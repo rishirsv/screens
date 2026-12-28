@@ -50,6 +50,7 @@ Each feature file has an H1 and one paragraph, then four H2 sections in this ord
 - [Presentations and Documents](./pages.md): Screens whose items are ordered pages: agent tools with index, scroll, grid reorder, Present, library rows, page-size posters.
 - [Library](./library.md): folders, archive and restore, Media with search and metadata, Last Opened, dropping media onto a canvas, and the library page.
 - [Presence](./presence.md): agents' cursors, labels, roster, placeholders for objects on their way, subagent lanes, notes, Follow and off-screen markers, live drafts, and expiry.
+- [Prototypes](./prototypes.md): declared controls, states and timelines in save results, `prototype` warnings, `try_object` runs with real input, `set_controls` with undo, saved values through edits, updates, posters, export and duplicates, the Interact pointer against Move, the panel's Keep, versions and Restart, and comments that carry the view.
 - [screens-cli sessions](./cli-sessions.md): handles, Screens and views, presence, traces, state and evidence.
 
 ## Not built yet

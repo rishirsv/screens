@@ -7,6 +7,8 @@ description: Design, build, refine, or recreate a product screen, webpage, or ot
 
 Load `get_guide` for how the tools work. Design for the person's brief and the Screen's established style; Screens' own interface is not the design system for the work on it.
 
+When the person wants to try, tune or feel how a design behaves, such as gestures, transitions, motion, toggles or data states, use the prototype skill for that part. For a behavior study in an established product, skip the brief in step 3.
+
 1. Identify the subject, audience, primary job, intended effect, content and constraints. Inspect the relevant existing work and references. Infer a concrete subject and audience if needed; ask only when the answer would materially change the design. Respect an existing identity and the person's explicit direction.
 2. Plan the hierarchy, composition, palette, type, and interaction. Review the plan against the brief and revise any choice that could have been applied to an unrelated subject. Open with the most characteristic content or interaction for this subject. Use realistic content, not filler.
 3. Unless the Screen or request already sets the style, post a short brief in chat before the first `add_object`: 3–5 mood candidates, the chosen mood and why it is not your first instinct, 5–6 hex colors with roles, type faces, weights and size scale, and a one-line direction. If the person named a mood, use it rather than inventing alternatives. Continue without waiting for approval.

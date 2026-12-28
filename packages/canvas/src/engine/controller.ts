@@ -2,7 +2,7 @@
 // step(view, input, baseDoc, env) → { state, effects }. No DOM, no timers, no transport.
 // CanvasInput is JSON-serializable, so a recorded input stream replays exactly (replay()).
 
-import { areaAt, COPY_GAP, pageRect, positionAt, reorderedZ, threadPoint, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type PasteTarget, type Point, type Rect, type ScreenId, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition } from "@screens/core";
+import { areaAt, COPY_GAP, pageRect, positionAt, reorderedZ, threadPoint, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type PasteTarget, type Point, type Rect, type ScreenId, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition, type TriedView } from "@screens/core";
 import { FOCUS_ANIM_MS, ZOOM_STEP_IN, ZOOM_STEP_OUT, WHEEL_ZOOM_K, clampZoom, fitAll, fitItem, focusEase, lerpCamera, pan, screenToWorld, viewportWorldRect, zoomAround, type Camera, type Size } from "./camera.ts";
 import { boundsOf, freeRight, intersects, normalizedRect, topItemAt } from "./geometry.ts";
 import { SNAP_SCREEN_PX, snapLead, type Guide } from "./snap.ts";
@@ -103,6 +103,8 @@ export interface ViewState {
   readonly pages: PagesState;
   /** Width in px of the side panel open at the right edge, 0 when none. A focused object fits in the space beside it. */
   readonly sidePanel: number;
+  /** Height in px of the timeline open above the toolbar, 0 when none. */
+  readonly bottomPanel: number;
 }
 
 export type CanvasInput =
@@ -122,13 +124,13 @@ export type CanvasInput =
   | { readonly type: "tick"; readonly now: number }
   | { readonly type: "camera-settled" }
   | { readonly type: "resize"; readonly viewport: Size }
-  | { readonly type: "side-panel"; readonly width: number }
+  | { readonly type: "side-panel"; readonly width: number; readonly height: number }
   | { readonly type: "document-changed" }
   | { readonly type: "command"; readonly command: Command }
   | { readonly type: "title-commit"; readonly value: string }
   | { readonly type: "title-cancel" }
   /** The open composer's text: the draft's when a draft exists, else a reply to the open thread. Blank after trimming does nothing. */
-  | { readonly type: "comment-submit"; readonly text: string; readonly expectedText?: string }
+  | { readonly type: "comment-submit"; readonly text: string; readonly expectedText?: string; readonly view?: TriedView }
   | { readonly type: "comment-composing"; readonly on: boolean }
   /** Escape in a composer: clears the draft and the open thread. */
   | { readonly type: "comment-cancel" }
@@ -228,7 +230,7 @@ export function initialViewState(o: { viewport: Size; pointer: "fine" | "coarse"
     focus: { mode: "none" }, tool: "move", holdPanning: false, pencil: { color: defaultInk(o.theme), size: 6 },
     selection: { kind: "items", ids: [] }, interacting: null, gesture: null, wheel: { dx: 0, dy: 0, zoom: 0, anchor: { x: 0, y: 0 }, scheduled: false },
     editing: null, comment: { draft: null, activeThreadId: null, parkedDraft: null, showResolved: false, expanded: false, panelOpen: false, editingCommentId: null, composing: false, restore: null }, deferredCommand: null, capabilities: { comments: true }, following: null,
-    pages: SCROLL, sidePanel: 0,
+    pages: SCROLL, sidePanel: 0, bottomPanel: 0,
   };
 }
 
@@ -301,8 +303,8 @@ function stepInner(s: ViewState, input: CanvasInput, doc: BaseDoc, env: Env, fx:
     case "tick": return tick(s, input.now, doc, fx);
     case "camera-settled": fx.push({ type: "publish-context" }); return { ...s, moving: false };
     case "side-panel": {
-      if (input.width === s.sidePanel) return s;
-      const n = { ...s, sidePanel: input.width }, it = n.focus.mode === "focused" && !presenting(n, doc) ? doc.byId.get(n.focus.itemId) : null;
+      if (input.width === s.sidePanel && input.height === s.bottomPanel) return s;
+      const n = { ...s, sidePanel: input.width, bottomPanel: input.height }, it = n.focus.mode === "focused" && !presenting(n, doc) ? doc.byId.get(n.focus.itemId) : null;
       return it && n.autoFit ? animateTo(n, fitFocused(n, it.rect, doc), "none", env, fx) : n;
     }
     case "resize": return reconcile({ ...s, viewport: input.viewport }, shownDocOf(doc, s.pages.view, input.viewport.width));
@@ -311,15 +313,15 @@ function stepInner(s: ViewState, input: CanvasInput, doc: BaseDoc, env: Env, fx:
     case "key-up": return PAN_KEYS.has(input.code) ? { ...s, holdPanning: false } : s;
     case "window-blur": {
       let n: ViewState = { ...s, holdPanning: false };
-      // Focus moving into a live page means the person is using it, but only under Move (POINTER_HAND_PEN_SPEC §3).
-      if (input.activeFrameItem && doc.byId.has(input.activeFrameItem) && s.tool === "move" && !s.gesture) n = { ...n, interacting: input.activeFrameItem };
+      // Focus moving into a live page means the person is using it, but only under Move and Interact (POINTER_HAND_PEN_SPEC §3).
+      if (input.activeFrameItem && doc.byId.has(input.activeFrameItem) && usesPages(s.tool) && !s.gesture) n = { ...n, interacting: input.activeFrameItem };
       return n;
     }
     case "bridge": {
       const it = doc.byId.get(input.itemId);
       if (!it) return s;
       const m = input.msg;
-      if (m.kind === "pointer") return s.tool === "move" ? { ...s, interacting: input.itemId } : s;
+      if (m.kind === "pointer") return s.tool === "interact" ? tryItem(s, input.itemId) : s.tool === "move" ? { ...s, interacting: input.itemId } : s;
       // Shift or Space pressed while a live page has keyboard focus. A focused page keeps Shift for selecting its own pieces.
       if (m.kind === "shift" || m.kind === "space") {
         const kept = m.kind === "shift" && s.focus.mode === "focused" && s.focus.itemId === input.itemId;
@@ -343,7 +345,7 @@ function stepInner(s: ViewState, input: CanvasInput, doc: BaseDoc, env: Env, fx:
       return { ...s, editing: null };
     }
     case "title-cancel": return { ...s, editing: null };
-    case "comment-submit": return submitComment(s, input.text, input.expectedText, doc, env, fx);
+    case "comment-submit": return submitComment(s, input.text, input.expectedText, input.view, doc, env, fx);
     case "comment-composing": return { ...s, comment: { ...s.comment, composing: input.on } };
     case "comment-cancel":
       fx.push({ type: "blur-active" });
@@ -399,18 +401,19 @@ function pointerDown(s0: ViewState, i: Extract<CanvasInput, { type: "pointer-dow
   if (t.kind === "thread" && i.button === 0 && !s.holdPanning) return startPinDrag(s, i.p, t.threadId, doc, fx);
   // On a page in the scroll view, Move selects and a drag pans: pages are placed by order, never dragged.
   const pagePan = s.tool === "move" && t.kind === "item" && pol.drag === "pan" && s.focus.mode === "none";
-  if (i.button === 1 || s.holdPanning || pagePan || (i.button === 0 && (s.tool === "hand" || (s.tool === "move" && touch && (t.kind === "background" || unselectedSurface))))) {
+  // Under Interact a ready page takes its own input, so a press that lands here is on the canvas or on a page still loading.
+  if (i.button === 1 || s.holdPanning || pagePan || (i.button === 0 && (s.tool === "hand" || s.tool === "interact" || (s.tool === "move" && touch && (t.kind === "background" || unselectedSurface))))) {
     fx.push({ type: "capture", pointerId: i.p.pointerId });
     return { ...s, gesture: { kind: "pan", pointerId: i.p.pointerId, origin: i.p.client, last: i.p.client, moved: false,
       onClick: t.kind !== "item" ? { kind: "clear" } : i.shift && i.button === 0 && s.tool === "move" && s.focus.mode === "none" ? { kind: "toggle", itemId: t.itemId }
-        : touch || pagePan ? { kind: "select", itemId: t.itemId } : { kind: "clear" } } };
+        : touch || pagePan || s.tool === "interact" ? { kind: "select", itemId: t.itemId } : { kind: "clear" } } };
   }
   if (i.button !== 0) return s;
   if (s.comment.activeThreadId) s = { ...s, comment: closedComment(s) };
   switch (s.tool) {
     case "pencil": return pol.marks ? startStroke(s, i.p, doc, env, fx) : s;
     case "comment": return pol.marks ? startCommentArea(s, i.p, doc, fx) : s;
-    case "hand": return s;
+    case "hand": case "interact": return s;
     case "move":
       if (s.focus.mode === "focused") return s; // the focused page takes input directly
       if (t.kind === "stroke") return { ...s, selection: { kind: "stroke", id: t.strokeId } };
@@ -516,7 +519,7 @@ function startPinDrag(s: ViewState, p: PointerSample, threadId: ThreadId, doc: B
   return { ...s, gesture: { kind: "pin-drag", pointerId: p.pointerId, threadId, origin: p.client, start, movable: !isUnsaved(t) && !t.removing, preview: null } };
 }
 
-function submitComment(s: ViewState, raw: string, expectedText: string | undefined, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
+function submitComment(s: ViewState, raw: string, expectedText: string | undefined, view: TriedView | undefined, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
   const text = raw.trim();
   if (!text) return s;
   if (presenting(s, doc)) return s;
@@ -527,7 +530,7 @@ function submitComment(s: ViewState, raw: string, expectedText: string | undefin
     return { ...s, comment: { ...s.comment, editingCommentId: null, composing: false } };
   }
   if (draft) {
-    fx.push({ type: "submit", op: { type: "addThread", thread: { id: draft.id, anchor: draft.anchor, x: draft.x, y: draft.y, ...(draft.area ? { area: draft.area } : {}), comment: { id: env.newId(), text } } } });
+    fx.push({ type: "submit", op: { type: "addThread", thread: { id: draft.id, anchor: draft.anchor, x: draft.x, y: draft.y, ...(draft.area ? { area: draft.area } : {}), comment: { id: env.newId(), text, ...(view ? { view } : {}) } } } });
     return { ...s, comment: { ...s.comment, draft: null, activeThreadId: draft.id, expanded: false, composing: false } };
   }
   const t = activeThreadId ? doc.threadById.get(activeThreadId) : undefined;
@@ -543,7 +546,8 @@ export function presentThread(t: DisplayThread, s: ViewState, doc: BaseDoc): Thr
   const point = g?.kind === "pin-drag" && g.threadId === t.id && g.preview ? g.preview : threadPoint(t, (id) => doc.byId.get(id)?.rect);
   const active = s.comment.activeThreadId === t.id && s.comment.expanded;
   const item = t.anchor.kind === "item" ? doc.byId.get(t.anchor.itemId) : undefined;
-  const hiddenByFocus = (s.focus.mode === "focused" && item?.id !== s.focus.itemId) || presenting(s, doc);
+  // A focused page being tried takes every press, so its pins step aside.
+  const hiddenByFocus = (s.focus.mode === "focused" && (item?.id !== s.focus.itemId || s.tool === "interact")) || presenting(s, doc);
   return { point, active, visible: point !== null && !hiddenByFocus && (!t.resolved || s.comment.showResolved),
     dimmed: t.removing || !!item?.removing || t.sync === "failed" };
 }
@@ -720,7 +724,7 @@ function userCamera(s: ViewState, proposal: Camera, doc: BaseDoc, fx: Effect[]):
   let camera: Camera = { ...proposal, z: clampZoom(proposal.z) };
   if (n.focus.mode === "focused") {
     const it = doc.byId.get(n.focus.itemId);
-    if (it) { const c0 = fitItem(it.rect, n.viewport, { zoom: camera.z, right: n.sidePanel }); camera = fitItem(it.rect, n.viewport, { zoom: camera.z, right: n.sidePanel, offset: { x: camera.x - c0.x, y: camera.y - c0.y } }); }
+    if (it) { const c0 = fitItem(it.rect, n.viewport, { zoom: camera.z, right: n.sidePanel, bottom: n.bottomPanel }); camera = fitItem(it.rect, n.viewport, { zoom: camera.z, right: n.sidePanel, bottom: n.bottomPanel, offset: { x: camera.x - c0.x, y: camera.y - c0.y } }); }
   }
   fx.push({ type: "settle-timer" });
   return { ...n, camera, autoFit: false, moving: true, following: null };
@@ -765,8 +769,9 @@ function animateTo(s: ViewState, to: Camera, then: CameraAnimation["then"], env:
   return { ...s, animation: { from: s.camera, to, startedAt: env.now(), then } };
 }
 
+/** A tall page fits its width and scrolls. Under Interact a screen is seen whole when that keeps it at half size or more. */
 const fitFocused = (s: ViewState, r: Rect, doc: BaseDoc): Camera =>
-  fitItem(r, s.viewport, { fit: doc.layout === "canvas" ? "scroll" : "contain", right: s.sidePanel });
+  fitItem(r, s.viewport, { fit: doc.layout === "canvas" && !(s.tool === "interact" && s.viewport.height - s.bottomPanel >= r.h / 2) ? "scroll" : "contain", right: s.sidePanel, bottom: s.bottomPanel });
 
 function enterFocus(s: ViewState, id: ItemId, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
   const it = doc.byId.get(id);
@@ -840,13 +845,17 @@ export function selectTool(s: ViewState, tool: ToolId): ViewState {
   if (tool !== "move") n = { ...n, interacting: null };
   return n;
 }
+/** The tools under which a live page takes the person's input. Move uses it to select and edit, Interact to try it. */
+const usesPages = (tool: ToolId): boolean => tool === "move" || tool === "interact";
+/** The person started trying a page. On the board it is selected too, so F focuses it. */
+const tryItem = (s: ViewState, id: ItemId): ViewState => ({ ...s, interacting: id, selection: s.focus.mode === "none" ? items([id]) : s.selection });
 
 function escape(s: ViewState, doc: BaseDoc, env: Env, fx: Effect[]): ViewState {
   if (s.gesture) return gestureCancel(s, s.gesture, fx);
   if (presenting(s, doc)) return s.comment.panelOpen ? { ...s, comment: { ...closedComment(s), panelOpen: false } } : exitPresent(s, doc, fx);
   if (s.selection.kind === "stroke") return { ...s, selection: items([]) };
   if (s.comment.draft !== null || s.comment.activeThreadId !== null) return { ...s, comment: closedComment(s) };
-  if (s.interacting) { fx.push({ type: "blur-active" }); return { ...s, interacting: null }; }
+  if (s.interacting && !(s.tool === "interact" && s.focus.mode === "focused")) { fx.push({ type: "blur-active" }); return { ...s, interacting: null }; }
   if (s.focus.mode === "focused") return exitFocus(s, doc, env, fx);
   if (s.tool === "move") return selectedIds(s).length ? { ...s, selection: items([]) } : s;
   return selectTool(s, "move");
@@ -972,7 +981,7 @@ function command(s: ViewState, c: Command, doc: BaseDoc, env: Env, fx: Effect[])
     case "open-thread": {
       const t = c.threadId ? doc.threadById.get(c.threadId) : undefined;
       if (!t) return { ...s, comment: closedComment(s) };
-      let n: ViewState = { ...s, comment: { ...s.comment, draft: null, parkedDraft: s.comment.draft && s.comment.composing ? s.comment.draft : s.comment.parkedDraft, activeThreadId: t.id, expanded: true, editingCommentId: null, composing: false } };
+      let n: ViewState = { ...s, ...(s.tool === "interact" && s.focus.mode === "focused" ? { tool: "move" as const } : {}), comment: { ...s.comment, draft: null, parkedDraft: s.comment.draft && s.comment.composing ? s.comment.draft : s.comment.parkedDraft, activeThreadId: t.id, expanded: true, editingCommentId: null, composing: false } };
       if (presenting(s, doc)) return s.focus.mode === "focused" && t.anchor.kind === "item" && t.anchor.itemId === s.focus.itemId ? n : s;
       const item = t.anchor.kind === "item" ? t.anchor.itemId : null;
       // A pin focus hides cannot be opened in place: leave focus first, and the return shows it.
@@ -1061,7 +1070,7 @@ function fitFor(s: ViewState, doc: BaseDoc, bounds: Rect | null): Camera | null 
 }
 
 /** Pencil and Comment are unavailable where marks cannot be made (the grid, Present). */
-const toolAllowed = (s: ViewState, doc: BaseDoc, tool: ToolId): boolean => policy(s, doc).marks || tool === "move" || tool === "hand";
+const toolAllowed = (s: ViewState, doc: BaseDoc, tool: ToolId): boolean => policy(s, doc).marks || tool === "move" || tool === "interact" || tool === "hand";
 
 /** Index of the presented slide, or of the page at the top of the view. */
 export function presentIndex(s: ViewState, doc: BaseDoc): number {
@@ -1215,7 +1224,8 @@ export interface FramePresentation {
 }
 /**
  * The page takes pointer input only when it is a ready live snapshot, no pan key is held, and it is interacting or the
- * Move tool is active and it is the sole selection or the focused item. Everything else gets the shield.
+ * Move tool is active and it is the sole selection or the focused item. Under Interact every ready page takes it.
+ * Everything else gets the shield.
  */
 export function presentFrame(item: { readonly id: ItemId; readonly kind: string; readonly width: number; readonly removing: boolean }, s: ViewState, ready: boolean): FramePresentation {
   const ids = selectedIds(s);
@@ -1224,7 +1234,7 @@ export function presentFrame(item: { readonly id: ItemId; readonly kind: string;
   const focused = focusedId === item.id;
   // Only the scroll view (every canvas is in it) lets a page take input: in the grid a press reorders or opens, and Present steps.
   const page = item.kind === "html-snapshot" && ready && !item.removing && s.gesture === null && s.pages.view === "scroll" &&
-    !s.holdPanning && (s.interacting === item.id || (s.tool === "move" && ((selected && ids.length === 1) || focused)));
+    !s.holdPanning && (s.interacting === item.id || s.tool === "interact" || (s.tool === "move" && ((selected && ids.length === 1) || focused)));
   return {
     selected: selected && ids.length === 1, multiSelected: selected && ids.length > 1, interacting: s.interacting === item.id, focused,
     hiddenByFocus: focusedId !== null && !focused, input: page ? "page" : "shield",

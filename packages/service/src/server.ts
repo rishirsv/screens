@@ -12,9 +12,9 @@ import { isPagedLayout, planMontage, posterPixelsOf, applyInverse, applyLibraryI
 import type { Rect } from "@screens/core";
 import { openLibrary, type Library } from "@screens/storage-local";
 import { createFrameHandler, frameCapability } from "@screens/frames";
-import { CHUNK_BYTES, PROTOCOL_VERSION, contentVersionOf, decodeChunk, parseArchiveHead, parseClientMessage, type ClientMessage, type ImportOutcome, type LibraryOpenResult, type MontageAnswer, type OpenResult, type Outcome, type PosterAnswer, type ScreenSummary, type ServerMessage, type SnapshotCheck, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
-import { createValidator } from "@screens/validator";
-import { currentPosterHash, type StoredPoster } from "@screens/core";
+import { CHUNK_BYTES, PROTOCOL_VERSION, contentVersionOf, decodeChunk, parseArchiveHead, parseClientMessage, type ClientMessage, type ImportOutcome, type LibraryOpenResult, type MontageAnswer, type OpenResult, type Outcome, type PosterAnswer, type ScreenSummary, type ServerMessage, type SnapshotCheck, type TryAnswer, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
+import { TRY_STEPS_MAX, createValidator, type Check, type TryStep } from "@screens/validator";
+import { currentPosterHash, declaresAnything, describeControls, listControls, pathValueError, savedControlsError, savedKey, stamp, type ControlValues, type Declared, type HtmlSnapshotItem, type StoredPoster } from "@screens/core";
 import { registryPath, screensHome, defaultHome, type Registry } from "./registry.ts";
 import { createDevControls, type DevControls } from "./dev.ts";
 import { createUploads } from "./uploads.ts";
@@ -83,7 +83,10 @@ function operationPayload(m: ClientMessage): string | null {
 /** What test-loading an operation's snapshots produced: posters for core, reports for the receipt, or a refusal. */
 interface Checked { readonly posters: Context["posters"]; readonly checks: readonly SnapshotCheck[]; readonly refusal: Extract<Outcome, { status: "failed" }> | null;
   /** Object content a piece edit produced that was test-loaded before the queue: itemId → contentVersion. */
-  readonly validated?: ReadonlyMap<string, string> }
+  readonly validated?: ReadonlyMap<string, string>;
+  /** Content and saved values each poster was drawn from: itemId → the item as it was. Another edit first makes the poster stale. */
+  readonly basis?: ReadonlyMap<string, string> }
+const basisOf = (doc: ScreenDoc, id: string) => { const it = doc.items[id]; return it?.kind === "html-snapshot" ? `${it.contentVersion}:${savedKey(it.saved)}` : ""; };
 const NOTHING_CHECKED: Checked = { posters: new Map(), checks: [], refusal: null };
 /** SHA-256 of UTF-8 text, as the content store hashes bytes. */
 const digest = (text: string) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
@@ -265,6 +268,15 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   /** Receipts are bounded: the oldest goes first. */
   const remember = (opId: string, r: Receipt) => { receipts.set(opId, r); if (receipts.size > 10_000) receipts.delete(receipts.keys().next().value!); };
 
+  // What each content declares, from its last load. A design declares the same things whatever is saved for it.
+  const declared = new Map<string, Declared>();
+  const noteDeclared = (contentVersion: string, d: Declared) => { declared.delete(contentVersion); declared.set(contentVersion, d); if (declared.size > POSTERS_CACHED) declared.delete(declared.keys().next().value!); };
+  const controlsOf = (contentVersion: string, r: Check): Pick<SnapshotCheck, "controls" | "dropped"> => {
+    if (r.status !== "loaded") return {};
+    noteDeclared(contentVersion, r.declared);
+    return { ...(declaresAnything(r.declared) ? { controls: describeControls(r.declared) } : {}), ...(r.dropped.length ? { dropped: r.dropped } : {}) };
+  };
+
   /** Test-loads every snapshot content an operation brings, before the Screen queue, so a page that never loads
    *  holds up no other write there. Posters are stored now; one orphaned by a refusal or conflict is collected by recover(). */
   async function checkSnapshots(screenId: string, op: Operation): Promise<Checked> {
@@ -273,6 +285,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     for (const t of targets) if (await contentVersionOf(t.entry, t.manifest) !== t.contentVersion)
       return { ...NOTHING_CHECKED, refusal: { status: "failed", error: { code: "invalid", message: `contentVersion ${t.contentVersion} does not match the bundle for ${t.itemId}` } } };
     const posterPixels = posterPixelsOf(doc.layout);
+    const basis = new Map(targets.map((t) => [t.itemId, basisOf(doc, t.itemId)]));
     const results = await Promise.all(targets.map((t) => validator.check({ ...t, read: readContent, ...(posterPixels ? { posterPixels } : {}) })));
     const posters = new Map<string, StoredPoster>();
     const checks = targets.map((t, i): SnapshotCheck => {
@@ -280,10 +293,16 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       const poster = r.status === "loaded" && r.poster ? { hash: lib.putContent(r.poster.bytes, "poster"), width: r.poster.width, height: r.poster.height } : null;
       // Keyed by item: targets are in order, so the last content an item gets decides its poster.
       if (poster) posters.set(t.itemId, { posterHash: poster.hash, posterSize: { width: t.width, height: t.height } }); else posters.delete(t.itemId);
-      return { itemId: t.itemId, contentVersion: t.contentVersion, poster, warnings: r.warnings };
+      return { itemId: t.itemId, contentVersion: t.contentVersion, poster, warnings: r.warnings, ...controlsOf(t.contentVersion, r) };
     });
+    for (const [i, t] of targets.entries()) {
+      const r = results[i]!; if (!t.kept || r.status !== "loaded") continue;
+      const bad = Object.entries(t.kept.values).map(([path, v]) => pathValueError(r.declared, path, v)).find((e) => e !== null)
+        ?? (t.kept.state != null && !r.declared.states.includes(t.kept.state) ? `no state ${JSON.stringify(t.kept.state)}${r.declared.states.length ? `; it has ${r.declared.states.join(", ")}` : ""}` : null);
+      if (bad) return { ...NOTHING_CHECKED, refusal: { status: "failed", error: { code: "invalid", message: `${bad}; nothing was saved` } } };
+    }
     const failed = results.findIndex((r) => r.status === "not-loaded");
-    if (failed < 0) return { posters, checks, refusal: null };
+    if (failed < 0) return { posters, checks, refusal: null, basis };
     const r = results[failed] as Extract<typeof results[number], { status: "not-loaded" }>;
     const kept = op.type === "updateSnapshot" ? "the previous version is still live" : "nothing was saved";
     return { posters, checks, refusal: { status: "failed", error: { code: "not-loaded", message: `${targets[failed]!.itemId}: ${r.reason}; ${kept}`, checks } } };
@@ -313,14 +332,14 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     if (!targets.length) return NOTHING_CHECKED;
     const read = (h: string) => { const t = spec.produced.get(h); return t !== undefined ? new Uint8Array(Buffer.from(t, "utf8")) : readContent(h); };
     const posterPixels = posterPixelsOf(spec.doc.layout);
-    const results = await Promise.all(targets.map((t) => validator.check({ entry: t.entry, manifest: t.manifest, width: t.width, height: t.height, read, ...(posterPixels ? { posterPixels } : {}) })));
+    const results = await Promise.all(targets.map((t) => validator.check({ entry: t.entry, manifest: t.manifest, width: t.width, height: t.height, saved: t.saved, read, ...(posterPixels ? { posterPixels } : {}) })));
     const posters = new Map<string, StoredPoster>(), validated = new Map<string, string>();
     const checks = targets.map((t, i): SnapshotCheck => {
       const r = results[i]!;
       const poster = r.status === "loaded" && r.poster ? { hash: lib.putContent(r.poster.bytes, "poster"), width: r.poster.width, height: r.poster.height } : null;
       if (poster) posters.set(t.itemId, { posterHash: poster.hash, posterSize: { width: t.width, height: t.height } });
       validated.set(t.itemId, t.contentVersion);
-      return { itemId: t.itemId, contentVersion: t.contentVersion, poster, warnings: r.warnings };
+      return { itemId: t.itemId, contentVersion: t.contentVersion, poster, warnings: r.warnings, ...controlsOf(t.contentVersion, r) };
     });
     const failed = results.findIndex((r) => r.status === "not-loaded");
     if (failed < 0) return { posters, checks, refusal: null, validated };
@@ -328,7 +347,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     return { posters, checks, validated, refusal: { status: "failed", error: { code: "not-loaded", message: `${targets[failed]!.itemId}: ${r.reason}; ${kept}`, checks } } };
   }
   const mergeChecked = (a: Checked, b: Checked): Checked => (b === NOTHING_CHECKED ? a : a === NOTHING_CHECKED ? b
-    : { posters: new Map([...a.posters, ...b.posters]), checks: [...a.checks, ...b.checks], refusal: a.refusal ?? b.refusal, validated: b.validated });
+    : { posters: new Map([...a.posters, ...b.posters]), checks: [...a.checks, ...b.checks], refusal: a.refusal ?? b.refusal, validated: b.validated, basis: a.basis });
 
   // Resized objects, objects saved without a load check, and crops.
   // Rendered on demand, keyed by content and size, and kept out of the document: a poster is never a new revision.
@@ -344,11 +363,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     if (!clip.length && stored) return Promise.resolve({ itemId, contentVersion: it.contentVersion, hash: stored, width: it.width, height: it.height, rect: null, warnings: [] });
     // The pixel cap depends on the layout, so a slide never reuses a canvas object's smaller picture of the same content.
     const posterPixels = posterPixelsOf(doc?.layout);
-    const key = `${it.contentVersion}:${it.width}x${it.height}:${clip.join(",")}:${posterPixels ?? ""}`;
+    const key = `${basisOf(doc!, itemId)}:${it.width}x${it.height}:${clip.join(",")}:${posterPixels ?? ""}`;
     let p = posterCache.get(key);
     if (!p) {
       const v = it.contentVersion;
-      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, read: readContent, ...(clip.length ? { clip } : {}), ...(posterPixels ? { posterPixels } : {}) }).then((r): PosterAnswer => {
+      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, saved: it.saved, read: readContent, ...(clip.length ? { clip } : {}), ...(posterPixels ? { posterPixels } : {}) }).then((r): PosterAnswer => {
         const poster = r.status === "loaded" ? r.poster : null;
         const hash = poster ? lib.putContent(poster.bytes, "poster") : null;
         const rect: Rect | null = poster?.rect ?? null;
@@ -405,15 +424,48 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       strokes: plan.strokes.length, warnings };
   }
 
+  const objectAt = (screenId: string, itemId: string): HtmlSnapshotItem => {
+    const it = getDoc(screenId)?.items[itemId];
+    if (it?.kind !== "html-snapshot") throw codeError("not-found", `${itemId} is not an object in Screen ${screenId}`);
+    return it;
+  };
+  async function objectControls(screenId: string, itemId: string): Promise<{ readonly controls: string }> {
+    const it = objectAt(screenId, itemId);
+    let d = declared.get(it.contentVersion);
+    if (!d) {
+      const r = await validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, saved: it.saved, read: readContent });
+      if (r.status !== "loaded") return { controls: "" };
+      noteDeclared(it.contentVersion, d = r.declared);
+    }
+    return { controls: listControls(d, it.saved) };
+  }
+
+  async function tryObject(screenId: string, itemId: string, steps: readonly unknown[], values: ControlValues | undefined): Promise<TryAnswer> {
+    const it = objectAt(screenId, itemId);
+    if (!Array.isArray(steps) || !steps.length || steps.length > TRY_STEPS_MAX) throw codeError("invalid", `give 1 to ${TRY_STEPS_MAX} steps`);
+    const bad = values === undefined ? null : savedControlsError({ values }); if (bad) throw codeError("invalid", bad);
+    // An object saved before pieces had ids lists ?0, ?1, …: this copy carries them, so they work here as they do in an edit.
+    const text = readContent(it.assetManifest[it.entry]!.hash)?.toString("utf8") ?? "", marked = stamp(text, (n) => `try-${n}`), given = new Set(marked.renumbered.map((x) => x.got));
+    const anon = marked.stamped.filter((id) => !given.has(id));
+    const target = (t: unknown): unknown => (typeof t === "string" && /^\?\d+$/.test(t) ? anon[Number(t.slice(1))] ?? t : t && typeof t === "object" && "in" in t ? { ...t, in: target(t.in) } : t);
+    const named = steps.map((s) => (s && typeof s === "object" ? Object.fromEntries(Object.entries(s).map(([k, v]) =>
+      [k, k === "tap" || k === "read" || k === "at" ? target(v) : (k === "drag" || k === "pinch") && v && typeof v === "object" ? { ...v, at: target((v as { at?: unknown }).at) } : v])) : s)) as TryStep[];
+    const entry = it.assetManifest[it.entry]!, page = new Uint8Array(Buffer.from(marked.source, "utf8"));
+    const r = await validator.tryDesign({ entry: it.entry, manifest: { ...it.assetManifest, [it.entry]: { ...entry, hash: "page" } }, read: (h) => (h === "page" ? page : readContent(h)),
+      width: it.width, height: it.height, saved: it.saved, ...(values ? { values } : {}), steps: named });
+    if (r.status === "failed") throw codeError("invalid", r.reason);
+    return r.status === "unavailable" ? r : { ...r, contentVersion: it.contentVersion, pictures: r.pictures.map((b) => Buffer.from(b).toString("base64")) };
+  }
+
   // Sharp PNGs for Copy as image, rendered on request at 2x. Bytes stay in memory: a copy is never stored content.
   const stills = new Map<string, Promise<Uint8Array | null>>();
   function designStill(screenId: string, itemId: string, contentVersion: string): Promise<Uint8Array | null> {
     const it = getDoc(screenId)?.items[itemId];
     if (!it || it.kind !== "html-snapshot" || it.contentVersion !== contentVersion) return Promise.resolve(null);
-    const key = `${contentVersion}:${it.width}x${it.height}`;
+    const key = `${contentVersion}:${savedKey(it.saved)}:${it.width}x${it.height}`;
     let p = stills.get(key);
     if (!p) {
-      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, read: readContent, still: 2 })
+      p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, saved: it.saved, read: readContent, still: 2 })
         .then((r) => (r.status === "loaded" && r.poster ? r.poster.bytes : null));
       stills.set(key, p);
       void p.then((b) => { if (!b) stills.delete(key); }, () => stills.delete(key));
@@ -432,7 +484,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     if (checked.refusal) { remember(opId, { screenId, payload, outcome: checked.refusal }); return { outcome: checked.refusal }; }
     const doc = getDoc(screenId);
     if (!doc) return { outcome: { status: "failed", error: { code: "not-found", message: `Screen ${screenId} not found` } } };
-    const t = run(doc, { now: Date.now(), author: authorOf(c, lane), posters: checked.posters });
+    const fresh = checked.basis ? new Map([...checked.posters].filter(([id]) => checked.basis!.get(id) === undefined || checked.basis!.get(id) === basisOf(doc, id))) : checked.posters;
+    const t = run(doc, { now: Date.now(), author: authorOf(c, lane), posters: fresh });
     let outcome: Outcome;
     if (!t.ok) outcome = { status: "failed", error: t.error };
     else {
@@ -683,6 +736,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         return b.toString("base64");
       }
       case "poster": return objectPoster(m.screenId, m.itemId, m.pieces, m.contentVersion, m.size);
+      case "controls": return objectControls(m.screenId, m.itemId);
+      case "try": return tryObject(m.screenId, m.itemId, m.steps, m.values);
       case "still": {
         const b = await designStill(m.screenId, m.itemId, m.contentVersion);
         if (!b) throw codeError("not-found", "no picture of this version could be drawn");
@@ -916,7 +971,7 @@ setTimeout(refreshStyles, 500);
     if (poster) {
       const it = getDoc(poster[1]!)?.items[poster[2]!];
       // The size is in the URL so a resized object gets a new address; the response is cached as immutable.
-      if (!it || it.kind !== "html-snapshot" || it.contentVersion !== poster[3] || url.searchParams.get("s") !== `${it.width}x${it.height}`) { res.statusCode = 404; res.end(); return; }
+      if (!it || it.kind !== "html-snapshot" || it.contentVersion !== poster[3] || url.searchParams.get("s") !== `${it.width}x${it.height}` || (url.searchParams.get("k") ?? "") !== savedKey(it.saved)) { res.statusCode = 404; res.end(); return; }
       void objectPoster(poster[1]!, poster[2]!).then((a) => {
         const b = a.hash && a.contentVersion === poster[3] ? readContent(a.hash) : null;
         if (!b) { res.statusCode = 404; res.end(); return; }
@@ -982,7 +1037,7 @@ setTimeout(refreshStyles, 500);
     canvasOrigin: () => canvasOrigin, secret,
     resolve: (screenId, itemId, contentVersion) => {
       const it = getDoc(screenId)?.items[itemId];
-      return it?.kind === "html-snapshot" && it.contentVersion === contentVersion ? { entry: it.entry, manifest: it.assetManifest } : null;
+      return it?.kind === "html-snapshot" && it.contentVersion === contentVersion ? { entry: it.entry, manifest: it.assetManifest, saved: it.saved } : null;
     },
     read: readContent,
     onDiagnostics: (v, d) => console.log(`frames ${v}: ${d.slice(0, LOGGED_WARNINGS).map(shortWarning).join("; ")}${d.length > LOGGED_WARNINGS ? `; and ${d.length - LOGGED_WARNINGS} more` : ""}`),

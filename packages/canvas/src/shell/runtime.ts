@@ -2,7 +2,7 @@
 // CanvasInput, runs effects, and owns timers, frame mounts and the bridge.
 
 import type { ScreenClient, ScreenState } from "@screens/client";
-import { contentHashes, imageInfo, TITLE_MAX, type ItemId, type Operation, type Point, type Rect } from "@screens/core";
+import { contentHashes, imageInfo, savedKey, TITLE_MAX, type ItemId, type Operation, type Point, type Rect } from "@screens/core";
 import {
   type DisplayItem,
   HANDLES, baseDocOf, initialViewState, intersects, presentIndex, rankLiveFrames, shownDocOf, scrollRect, storedScrollViewport, step, viewportWorldRect, CAMERA_SETTLE_MS, READY_RETRY_MS,
@@ -12,6 +12,7 @@ import {
 import { anchorOf } from "./presence.ts";
 import { imageDataUrl } from "./content.tsx";
 import { opening } from "./opening.ts";
+import { Interact } from "./interact.ts";
 
 export type LoadState = "loading" | "ready" | "failed";
 
@@ -77,6 +78,11 @@ export class CanvasRuntime {
   private paintSubs = new Set<() => void>();
   private followKey: string | null = null;
   private versions = new Map<ItemId, string>();
+  private savedKeys = new Map<ItemId, string>();
+  /** What the person is trying in each design. */
+  readonly interact: Interact;
+  /** Pages of the versions being compared. They belong to no object frame. */
+  private tileWindows = new WeakMap<Window, { key: number; gen: number }>();
   /** Dropped or pasted image bytes and a local preview URL, by hash, until the op naming them settles. */
   private dropped = new Map<string, { bytes: Uint8Array; url: string }>();
   /** Drops still being read and measured, before the engine sees them. */
@@ -109,6 +115,10 @@ export class CanvasRuntime {
       dpr: devicePixelRatio, theme });
     this.env = { now: () => performance.now(), reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
       newId: () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => (b % 36).toString(36)).join("") };
+    const snapshot = (id: ItemId) => { const it = client.get().committed?.items[id]; return it?.kind === "html-snapshot" ? it : null; };
+    this.interact = new Interact({ view: () => this.view, saved: (id) => snapshot(id)?.saved, contentVersion: (id) => snapshot(id)?.contentVersion ?? null,
+      post: (id, msg) => this.toPage(id, msg as Record<string, unknown>), submit: async (op) => (await client.submit(op).settled()).status === "committed",
+      remount: (id) => this.remount(id), changed: () => this.publishSoon() });
     this.unsubClient = client.subscribe(() => this.onClient());
     this.unsubView = client.onViewCommand((cmd) => this.dispatch({ type: "view-command", cmd: cmd as ViewCommand, now: Date.now() }));
     addEventListener("message", this.onMessage);
@@ -221,7 +231,8 @@ export class CanvasRuntime {
   }
 
   dispose() {
-    this.disposed = true;
+    this.disposed = true; this.interact.dispose();
+    if (this.contextTimer) clearTimeout(this.contextTimer);
     if (this.liveTimer) clearTimeout(this.liveTimer);
     this.liveTimer = null; this.liveRetryAt = null;
     for (const d of this.dropped.values()) URL.revokeObjectURL(d.url);
@@ -250,11 +261,14 @@ export class CanvasRuntime {
     }
   }
 
-  private toPage(itemId: ItemId, msg: Record<string, unknown>) {
+  private toPage(itemId: ItemId, msg: Record<string, unknown>): boolean {
     const el = this.hostElements.get(itemId), fa = this.client.get().frameAccess, gen = this.frames.gen.get(itemId);
-    if (!el?.contentWindow || !fa || gen === undefined || this.frames.load.get(itemId) !== "ready") return;
-    el.contentWindow.postMessage({ ...msg, gen: String(gen) }, this.client.transportKind === "app" ? "*" : fa.origin);
+    if (!el?.contentWindow || !fa || gen === undefined || this.frames.load.get(itemId) !== "ready") return false;
+    this.toWindow(el.contentWindow, gen, msg);
+    return true;
   }
+  private toWindow(w: Window, gen: number, msg: object) { w.postMessage({ ...msg, gen: String(gen) }, this.client.transportKind === "app" ? "*" : this.client.get().frameAccess!.origin); }
+  attachTile(key: number, el: HTMLIFrameElement | null) { if (el?.contentWindow) this.tileWindows.set(el.contentWindow, { key, gen: key }); }
   /** The arrangement the engine and the shell read: on a Presentation or Document, the grid when it is shown. */
   doc(): BaseDoc { return shownDocOf(baseDocOf(this.client.get()), this.view.pages.view, this.view.viewport.width); }
 
@@ -293,12 +307,18 @@ export class CanvasRuntime {
     const cameraOnly = !mountChanged && Object.keys(this.view).every((k) => ["camera", "moving", "wheel", "animation"].includes(k) || (this.view as unknown as Record<string, unknown>)[k] === (before as unknown as Record<string, unknown>)[k]);
     if (!cameraOnly) {
       this.uiVersion++; this.emit();
-      // Keep the agent's view of this canvas current (selection, focus, busy), without flooding the socket.
-      if (this.contextTimer) clearTimeout(this.contextTimer);
-      this.contextTimer = setTimeout(() => { this.contextTimer = null; this.run({ type: "publish-context" }); }, 100);
+      this.publishSoon();
     }
+    if (before.tool !== this.view.tool || before.focus !== this.view.focus || before.interacting !== this.view.interacting) this.interact.viewChanged(this.frames.live);
     if (before.moving !== this.view.moving || before.focus !== this.view.focus || before.interacting !== this.view.interacting) this.syncPausedFrames();
     if (before.camera !== this.view.camera || before.focus !== this.view.focus || before.interacting !== this.view.interacting || before.pages !== this.view.pages) this.scheduleLive(before.camera !== this.view.camera ? CAMERA_SETTLE_MS : 0);
+  }
+
+  /** Keeps the agent's view of this canvas current (selection, focus, busy, values being tried), without flooding the socket. */
+  private publishSoon() {
+    if (this.disposed) return;
+    if (this.contextTimer) clearTimeout(this.contextTimer);
+    this.contextTimer = setTimeout(() => { this.contextTimer = null; this.run({ type: "publish-context" }); }, 100);
   }
 
   private run(e: ReturnType<typeof step>["effects"][number]) {
@@ -336,7 +356,7 @@ export class CanvasRuntime {
         c.publishContext({ viewId: this.viewId, focused: v.focus.mode === "focused" ? v.focus.itemId : null, interacting: v.interacting,
           selection: v.selection.kind === "items" ? v.selection.ids : [], viewport,
           busy: v.gesture !== null || v.editing !== null || v.comment.draft !== null || v.comment.parkedDraft !== null || v.comment.composing, activeThread: v.comment.expanded ? v.comment.activeThreadId : null,
-          pages: paged ? { view: v.pages.view, page: presentIndex(v, doc) } : null });
+          pages: paged ? { view: v.pages.view, page: presentIndex(v, doc) } : null, trying: this.interact.trying() });
         return;
       }
       case "answer-view-command": c.answerViewCommand(e.id, e.outcome); return;
@@ -396,11 +416,14 @@ export class CanvasRuntime {
     const rev = st.committed?.revision ?? -1;
     if (rev !== this.lastRevision) {
       this.lastRevision = rev;
+      let kept = false;
       for (const it of Object.values(st.committed?.items ?? {})) if (it.kind === "html-snapshot") {
-        const prev = this.versions.get(it.id);
+        const prev = this.versions.get(it.id), key = savedKey(it.saved);
         this.versions.set(it.id, it.contentVersion);
+        if ((this.savedKeys.get(it.id) ?? "") !== key) { this.savedKeys.set(it.id, key); kept = true; }
         if (prev && prev !== it.contentVersion && this.frames.live.has(it.id)) this.remount(it.id);
       }
+      if (kept) this.interact.documentChanged();
       this.dispatch({ type: "document-changed" }); this.scheduleLive(0);
     } else if (st.pending !== this.lastPending) {
       // A dismissed failed create changes no revision, but its card must close.
@@ -459,7 +482,7 @@ export class CanvasRuntime {
     const same = r.live.size === this.frames.live.size && [...r.live].every((id) => this.frames.live.has(id));
     if (!same) {
       const load = new Map(this.frames.load), gen = new Map(this.frames.gen);
-      for (const id of r.live) if (!this.frames.live.has(id)) { load.set(id, "loading"); gen.set(id, (gen.get(id) ?? 0) + 1); }
+      for (const id of r.live) if (!this.frames.live.has(id)) { load.set(id, "loading"); gen.set(id, (gen.get(id) ?? 0) + 1); this.interact.mounting(id); }
       for (const id of this.frames.live) if (!r.live.has(id)) { load.delete(id); this.hostElements.delete(id); this.pausedFrames.delete(id); }
       this.frames = { live: r.live, load, gen };
       this.uiVersion++; this.emit();
@@ -473,7 +496,7 @@ export class CanvasRuntime {
     if (this.hostElements.get(itemId) === document.activeElement) this.refocus = itemId;
     const gen = new Map(this.frames.gen); gen.set(itemId, (gen.get(itemId) ?? 0) + 1);
     const load = new Map(this.frames.load); load.set(itemId, "loading");
-    this.pausedFrames.delete(itemId);
+    this.pausedFrames.delete(itemId); this.interact.mounting(itemId);
     this.frames = { ...this.frames, gen, load }; this.uiVersion++; this.emit();
   }
 
@@ -498,6 +521,10 @@ export class CanvasRuntime {
     if (!fa || e.origin !== (this.client.transportKind === "app" ? "null" : fa.origin) || !e.source) return;
     const host = this.hostWindows.get(e.source as Window);
     const d = e.data as { itemId?: string; kind?: string; gen?: string; x?: number; y?: number; dx?: number; dy?: number; pinch?: boolean; pid?: string | null; w?: number; h?: number } & Record<string, unknown>;
+    const tile = this.tileWindows.get(e.source as Window);
+    if (tile && d && typeof d === "object" && !Array.isArray(d) && !("itemId" in d) && (this.client.transportKind === "app" ? !("gen" in d) : d.gen === String(tile.gen))) {
+      const w = e.source as Window; this.interact.tileMessage(tile.key, d, (m) => this.toWindow(w, tile.gen, m)); return;
+    }
     if (!host || !d || typeof d !== "object" || Array.isArray(d) || !this.frames.live.has(host.itemId)
       || this.hostElements.get(host.itemId)?.contentWindow !== e.source || this.frames.gen.get(host.itemId) !== host.gen) return;
     // A direct srcdoc child cannot choose an item or generation. Browser host envelopes carry only their generation.
@@ -508,7 +535,7 @@ export class CanvasRuntime {
       opening?.mark(`frame.${d.kind}`, { itemId: host.itemId, gen: host.gen });
       const load = new Map(this.frames.load); load.set(host.itemId, d.kind === "ready" ? "ready" : "failed");
       this.frames = { ...this.frames, load }; this.uiVersion++; this.emit();
-      if (d.kind === "ready") this.syncPausedFrames();
+      if (d.kind === "ready") { this.syncPausedFrames(); this.interact.mounted(host.itemId); }
       if (this.refocus === host.itemId) { this.refocus = null; if (d.kind === "ready") { this.hostElements.get(host.itemId)?.focus({ preventScroll: true }); this.toPage(host.itemId, { kind: "focus" }); } }
       // Advance only a pending admission retry. Camera settlement and view commands keep their own timers.
       // Waiting for the current batch avoids piling asset preparation onto frames that are still loading.
@@ -516,6 +543,7 @@ export class CanvasRuntime {
         && [...this.frames.live].every((id) => this.frames.load.get(id) === "ready")) this.scheduleLive(READY_RETRY_MS);
       return;
     }
+    if (d.kind === "kit") { this.interact.message(host.itemId, d.m); return; }
     const pid = typeof d.pid === "string" && /^[a-z][a-z0-9-]{0,23}$/.test(d.pid) ? d.pid : null;
     const emit = (ev: PieceEvent) => { for (const s of this.pieceSubs) s(ev); };
     const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0), str = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : "");
@@ -561,8 +589,8 @@ export class CanvasRuntime {
     else if (d.kind === "escape") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "escape" } });
     else if (d.kind === "shift") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "shift", down: d.down === true } });
     else if (d.kind === "space") this.dispatch({ type: "bridge", itemId: host.itemId, msg: { kind: "space", down: d.down === true } });
-    // A tool key pressed in a page on the canvas. The canvas takes the keyboard back, so the next key reaches it too.
-    else if (d.kind === "tool" && this.view.interacting === host.itemId && this.view.focus.mode === "none") {
+    // A tool key pressed in a page on the canvas. In focus only Interact, so someone editing the page can go on to use it. The canvas takes the keyboard back, so the next key reaches it too.
+    else if (d.kind === "tool" && (this.view.focus.mode === "none" ? this.view.interacting === host.itemId : d.key === "i" && this.view.focus.itemId === host.itemId)) {
       const tool = TOOLS.find((t) => t.key === d.key);
       if (tool) { this.stage?.focus({ preventScroll: true }); this.dispatch({ type: "command", command: { kind: "select-tool", tool: tool.id } }); }
     }

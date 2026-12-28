@@ -41,6 +41,7 @@ Use list_screens with parentScreenId to find a Screen’s explorations, or null 
 - Put data-pid="short-name" on elements you will change later. Screens stamps the rest.
 - Build every object so the person can edit it. Each heading, paragraph, number, label, image, shape and table cell is its own element, and text is HTML text: never bake a page, or the words on it, into an image, an SVG or a canvas. The person clicks an element on the page to restyle it and double-clicks its text to retype it. Retyping needs an element that holds only text, so keep spans and <br> out of headings and labels (split them into separate elements, or give a span its own data-pid). Name the elements that matter with data-name ("Title", "Key number"); unnamed wrappers stay out of the person's layer list. An element placed with position: absolute and left/top in px can be dragged and resized on the page.
 - On a canvas, objects go to the right of existing items unless you pass x and y. On a Presentation or Document every item is a page: add_object appends one, or inserts it at index.
+- An object can be a working prototype. Its script can declare controls, states, gestures, motion and a timeline with the built-in screens toolkit, and the person tries it with the Interact pointer. try_object runs it with real input; set_controls saves chosen values. Load topic "prototypes" before you build one or read what the person is trying.
 
 ## Change an object
 
@@ -80,7 +81,7 @@ Every mutation names its Screen and takes an optional opId. Pass one when you mi
 
 ## Other topics
 
-get_guide with topic: "comments" (pins and anchors), "layouts" (Presentations and Documents), "recovery" (opIds, conflicts, revisions).`;
+get_guide with topic: "comments" (pins and anchors), "layouts" (Presentations and Documents), "prototypes" (controls, gestures, motion, try_object, set_controls), "recovery" (opIds, conflicts, revisions).`;
 
 const topics: Record<string, string> = {
   comments: `# Comments
@@ -100,6 +101,212 @@ const topics: Record<string, string> = {
 - Comments and strokes go on a page.
 - Build each page as its own object at the page size. Keep type, color and spacing consistent across pages.
 - The person edits a slide in place: text, type size, weight, alignment and color, and they can add text, shapes and tables. Draw a chart from elements (one per bar and label), not as a picture, so its parts stay editable.`,
+  prototypes: `
+# Prototypes
+
+Any object with a script can use \`window.screens\`, a toolkit already loaded in its frame. It has controls, motion, gestures, zoom between views, a timeline and data states. A person tries the design with the Interact pointer (I). The Interact panel draws the controls you declare, plus Restart, versions, side-by-side comparison, replay of their last input, slow motion and pause. Do not build a settings panel into the design. Declare controls instead.
+
+A prototype is an ordinary object: one HTML document with its CSS and JavaScript inline, and no network. Every part below is optional. Do not name a top-level variable, or an element id you read as a bare name, after a window property such as \`top\`, \`status\`, \`name\` or \`parent\`: a top-level \`let top\` stops the script, and a bare \`status\` reads \`window.status\`, not the element.
+
+## Controls
+
+\`\`\`js
+const dial = screens.dial("Card", {
+  radius: [24, 0, 64],
+  tint: "#d2371c",
+  open: { type: "spring", visualDuration: 0.4, bounce: 0.2 },
+  shuffle: { type: "action" },
+  shadow: { blur: [12, 0, 40], _collapsed: true }
+}, { onAction: path => {} })
+
+dial.values.shadow.blur        // current values, nested like the config
+dial.subscribe(v => {})        // runs now, then on every change
+dial.set("radius", 32)         // report a change the design made itself
+\`\`\`
+
+Keys become labels and nested objects become folders. \`_collapsed: true\` starts a folder closed. The config follows DialKit. A control's path is the dial name and its keys, such as \`Card.shadow.blur\`.
+
+| Entry | Value you read |
+| --- | --- |
+| \`24\`, or \`[24, 0, 64, 1]\` (default, min, max, slider step) | number |
+| \`true\` | boolean |
+| \`"Hello"\` or \`{ type: "text" }\` | string |
+| \`"#a78bfa"\` or a CSS gradient | CSS color, usable as \`background\` |
+| \`{ type: "select", options: ["Day", "Week"], default: "Week" }\` | the chosen option string; the first option without \`default\` |
+| \`{ type: "stepper", default: 3, min: 1, max: 8 }\` | integer |
+| \`{ type: "angle", default: 35 }\` | degrees, for a setting such as a gradient's direction |
+| \`{ type: "range", default: [20, 80], min: 0, max: 100 }\` | \`[low, high]\` |
+| \`{ type: "pad", x: [0, -1, 1], y: [0, -1, 1] }\` | \`{ x, y }\`, y up |
+| \`{ type: "vector", default: [1, 1], linked: true }\` | 2 to 4 numbers |
+| \`{ type: "anchor", default: "center" }\` | a CSS position |
+| \`{ type: "seed", default: 42 }\` | integer for your own random generator |
+| \`{ type: "path", width: 270, height: 134 }\` | SVG path string, \`M\` then \`C\` |
+| \`{ type: "progress", duration: 2, loop: true }\` | 0 to 1, with playback |
+| \`{ type: "image", options: [url] }\` | image URL or data URL |
+| \`{ type: "spring", visualDuration: 0.4, bounce: 0.2 }\` | transition for \`motion.to\` |
+| \`{ type: "easing", duration: 0.3, ease: [0.25, 0.1, 0.25, 1] }\` | transition for \`motion.to\` |
+| \`{ type: "monitor", read: () => n, min: 0, max: 1 }\` | nothing; a live read-only graph |
+| \`{ type: "action" }\` | nothing; a button that calls \`onAction(path)\` |
+
+Read \`dial.values\` when you use a value, not once at load, so a change applies at once.
+
+## Motion
+
+\`\`\`js
+const y = screens.motion(0)        // a number that can animate
+y.subscribe(v => sheet.style.transform = \`translateY(\${v}px)\`)   // runs now, then on every change
+y.set(120)                         // jump there, cancel any animation and run subscribers now, as while dragging
+y.stop()                           // hold where it is, as when a finger lands
+y.to(0, { velocity: g.vy, transition: dial.values.open, onDone() {} })
+y.value; y.target; y.velocity; y.moving
+\`\`\`
+
+\`target\` equals \`value\` until the first \`to\`. \`onDone\` runs on arrival, also when reduced motion jumps, but not when the move is interrupted. \`to\` keeps the current velocity unless you pass one, so an animation can be interrupted and redirected without a jump. A transition is what a \`spring\` or \`easing\` control returns, or the same object written by hand. For a person who asks for reduced motion, \`to\` jumps to the target.
+
+## Gestures
+
+\`\`\`js
+screens.gesture("#sheet", {
+  axis: "y",                   // "x", "y" or "both"
+  pinch: true,                 // also take two fingers and trackpad pinch
+  onPress(g) {}, onStart(g) {}, onMove(g) {}, onEnd(g) {}, onTap(g) {}, onRelease(g) {}
+})
+\`\`\`
+
+The order is fixed:
+
+1. \`onPress\` fires when the pointer goes down, before any movement.
+2. If it moves 6 px, \`onStart\`, then \`onMove\` on each move, then \`onEnd\` on release. With a locked \`axis\`, a drag that begins the other way is ignored: no \`onStart\`, \`onEnd\` or \`onTap\`.
+3. If it never moved, \`onTap\` fires on release instead. A press on a button or link inside the target gets that element's \`click\`, not \`onTap\`.
+4. \`onRelease\` fires last, every time.
+
+| On \`g\` | Meaning |
+| --- | --- |
+| \`x\`, \`y\` | pixels moved since \`onStart\`. Right and down are positive |
+| \`vx\`, \`vy\` | pixels per second |
+| \`px\`, \`py\` | where the pointer, or the pinch center, is now, in pixels from where the target is now |
+| \`startPx\`, \`startPy\` | where it went down |
+| \`zoom\`, \`vzoom\` | doublings since the start, positive when spreading, and doublings per second |
+| \`turn\`, \`vturn\` | degrees turned around the target's center, clockwise positive, and degrees per second |
+| \`target\` | the element first pressed |
+
+- Use \`x\` and \`y\` to move something by the drag, always when the target itself moves with the finger. Use \`px\` and \`py\` to find what is under the finger.
+- Gestures on nested elements both run. Put one gesture on the outer element and route by \`g.target\`.
+- For a knob or dial in the design, use \`turn\`. It keeps counting past 360 and below 0, so a knob can turn several times. Wrap it yourself if you need 0 to 360.
+- Mouse, touch and trackpad pinch arrive the same way. One gesture can move and pinch at once.
+- Plain wheel and two-finger scrolling stay with the page and never reach the gesture. A design that should respond to them adds its own \`wheel\` listener. \`touch-action\` is set for you.
+- Buttons inside the target do not get \`click\` after a drag.
+
+\`\`\`js
+screens.settle(offset, velocity, { stops: [0, 1, 2], from: 1, threshold: 0.5, flick: 1.2 })
+screens.settle(angle, g.vturn, { stops: hourMarks, coast: 0.3 })
+\`\`\`
+
+\`settle\` returns the stop a release should land on, given the value and its velocity in the same units.
+
+- \`from\` is the stop it was resting on or heading to. \`threshold\` is the share of the way from \`from\` to the next stop that commits to it.
+- \`flick\` is a speed, in units of the value per second. A faster release goes to the next stop past the current value in the direction of travel, however short the drag, and past the last stop returns the last stop. Use it for pages, tabs and sheets.
+- \`coast\` lets the momentum run for that many seconds and lands on the stop nearest to where it ends, however many stops away. With \`coast\`, \`from\`, \`threshold\` and \`flick\` are ignored. Use it for wheels, pickers and long lists. Do not use \`flick\` for these: it only ever moves one stop.
+- \`stops\` can be any list. For an endless wheel, pass the stops around the current value.
+
+\`screens.tick(0.5)\` plays a quiet click, and a tap on phones. Call it when a value crosses a detent or lands on a stop, never on every move. It is rate limited, so calling it for each detent crossed in a fast spin is fine.
+
+## Zoom between views
+
+\`\`\`js
+const zoom = screens.zoom("#stage", [
+  { el: "#street" },
+  { el: "#district", hole: ".street-tile" },   // the piece of this view the previous view grows out of
+  { el: "#city", hole: () => lastTapped }
+])
+position.subscribe(p => zoom.at(p))   // 0 is the first view, 0.5 halfway to the second
+\`\`\`
+
+For anything that zooms between levels: calendars, maps, folders, photo grids, a product and its parts. List the nearest view first. For a photo grid, the open photo is view 0 and the grid is view 1.
+
+- \`zoom\` sets each view's transform, clipping, opacity and pointer events. Do not set those on the views yourself.
+- The stage needs a size. Each view needs its own background.
+- \`hole\` is a selector inside that view, or a function that returns an element. It is read on every \`at\`, so it can follow what was just tapped.
+- The hole and the nearer view can have different shapes. The nearer view covers the hole and is cropped evenly.
+- \`at\` stays between the first and last view.
+- \`zoom.at(p, { x, y })\` also offsets the nearer view by \`x\` and \`y\` pixels. Pass the gesture's \`x\` and \`y\` so the view follows the finger during a pull to close.
+
+## Timeline
+
+\`\`\`js
+const intro = screens.timeline("Intro", {
+  heading: { target: "#heading", at: 0.2, duration: 0.7, from: { y: 24, opacity: 0 }, to: { y: 0, opacity: 1 }, transition: { type: "spring", bounce: 0.2 } },
+  rows: { target: ".row", stagger: 0.05, at: 0.4, duration: 0.6, from: { x: -30 }, to: { x: 0 } },
+  meter: { at: 0, duration: 2.4, from: { level: 0 }, to: { level: 0.8 } }
+}, { loop: false })
+
+intro.play(); intro.pause(); intro.seek(1.2); intro.replay()
+intro.subscribe(t => gauge(t.meter.current.level))   // runs now, then on every frame
+\`\`\`
+
+A design has one timeline. It shows below the design. Times are in seconds.
+
+- It plays the first time the person interacts with the design. \`autoplay: false\` turns that off. Until it plays, and on the board and in posters, it rests at its end. For reduced motion it goes straight to its end.
+- The person can tune each clip's \`at\`, \`duration\` and \`transition\` in the timeline, and keep them. A clip's path is the timeline name and the clip, such as \`Intro.rows\`.
+- \`target\` is a selector for HTML or SVG. The timeline sets \`x\`, \`y\`, \`scale\`, \`scaleX\`, \`scaleY\`, \`rotate\`, \`opacity\` and \`blur\` on it. Do not also set those on the same element.
+- Any other key, with or without a target, is yours to read from \`current\`.
+- \`stagger\` spaces out the elements a target matches. \`duration\` is the clip's length, and a spring settles within it.
+
+## States
+
+\`\`\`js
+screens.scenarios({
+  "First visit": { orders: [] },
+  "Regular": { orders: recentOrders },
+  "Payment failed": { orders: recentOrders, error: "card-declined" }
+}, (data, name) => render(data))
+\`\`\`
+
+The callback runs at once with the first state, then on every change. Render from \`data\` each time and never mutate it. Use states for data: empty, partial, full, error.
+
+## Free in every design
+
+Restart, pause, slow motion, replay, versions, side-by-side comparison with shared input, and saved values need no code. Use \`requestAnimationFrame\`, \`setTimeout\`, \`performance.now()\` and CSS animation as usual. Screens slows and pauses them.
+
+The frame is exactly the size of the object, so \`100vh\` is the object's height.
+
+## Saved values
+
+Defaults are the values in the source. A person who changes controls in the Interact panel sees their own unsaved values until they press Keep. Keep, or \`set_controls\`, saves the values and the opening state beside the object. Saved values override the defaults at load, survive \`update_object\` and \`edit_object\`, and are used by export, posters and copies. A saved value whose control is gone, or no longer accepts it, is dropped.
+
+## What the tools add
+
+- \`add_object\`, \`update_object\` and \`edit_object\` return \`controls\` for a design that declares anything, for example \`Card: radius number 0-64, open spring, shuffle action\`, \`states: First visit, Regular\`, \`timeline Intro 2.4 s\`. Check that every control you meant to declare is listed. A misuse of \`screens\` arrives in \`warnings\` as \`prototype\` and names the control. Exceptions arrive as \`script-error\`. \`dropped\` lists saved values that no longer fit.
+- \`read_object\` adds \`controls\` with each default and saved value, and the saved opening state.
+- \`get_view\` adds \`trying: { itemId, state, values }\` for the design the person is interacting with: their unsaved values, changed ones only. It is absent when nothing is changed or nobody is looking.
+- \`list_comments\` adds \`view: { state, values, current }\` to a comment written while interacting. \`current: false\` means the design changed since.
+
+## set_controls
+
+\`set_controls({ screenId, itemId, values, state?, expectedRevision?, opId? })\` saves values, the same as Keep. \`values\` maps control paths to values: \`{ "Card.shadow.blur": 20, "Card.open": { "type": "spring", "visualDuration": 0.3, "bounce": 0 }, "Intro.rows": { "at": 0.3 } }\`. A clip takes only its changed fields. \`null\` returns a control to its default. \`state\` saves the state the design opens in. It saves all the values or none, and raises the object's revision. The person can undo it. It never changes the source.
+
+## try_object
+
+\`try_object({ screenId, itemId, values?, steps })\` runs a fresh copy of the saved design in the check browser with real input, and saves nothing. The person's view does not move. \`values\` overrides saved values for this run only. Up to 20 steps:
+
+| Step | Does |
+| --- | --- |
+| \`{ tap: target }\` | a tap on the target |
+| \`{ drag: { at: target, by: [dx, dy], ms } }\` | press there, move by \`[dx, dy]\` over \`ms\`, release |
+| \`{ pinch: { at: target, zoom, ms } }\` | \`zoom\` in doublings: 1 is twice as large, -1 half |
+| \`{ type: "text", at: target }\` | type the text into the target |
+| \`{ key: "Enter" }\` | a key press |
+| \`{ state: "Payment failed" }\` | switch state |
+| \`{ set: { "Card.radius": 8 } }\` | set controls, with the value the control returns: a select's option string, a stepper's integer, a spring object |
+| \`{ seek: 1.2 }\` | move the timeline to that second |
+| \`{ wait: 400 }\` | wait, in milliseconds |
+| \`{ read: target }\` | return the target's visible text |
+| \`{ look: true }\` | return a picture, at most 4 per run |
+
+A target is a pid or an \`edit_object\` query. Input lands at that point on screen, so a button that is covered or has no handler fails as it would for a person. A step that hits nothing stops the run and says so. The result has \`status\` (\`ran\`, or \`unavailable\` without the check browser), \`steps\` with \`ok\` and \`message\` for each, \`texts\` from the \`read\` steps, the pictures, \`values\` at the end, and \`errors\`.
+
+\`try_object\` shows whether the design works. It cannot show whether motion feels right.
+`,
   recovery: `# Recovery
 
 - opId: pass one on any mutation you might retry. Same opId and payload: the original result. Same opId, different payload: refused.
