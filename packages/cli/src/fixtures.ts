@@ -121,7 +121,7 @@ function png(w: number, h: number, pixel: (x: number, y: number) => readonly [nu
 
 /** About 3.2 MB that does not compress, so an upload spans four 1 MiB chunks. Each seed is different bytes, so a block that
  *  needs a fresh upload uses its own seed. */
-function noise(seed: number): Buffer {
+export function noise(seed: number): Buffer {
   let n = seed;
   const r = () => (n = (Math.imul(n, 1103515245) + 12345) >>> 0) >>> 24;
   return png(1200, 900, () => [r(), r(), r()]);

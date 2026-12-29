@@ -1,12 +1,13 @@
 // Dev-only MCP Apps host. Relays postMessage tools/call to a real stdio adapter.
 import { verifyFrameMessages } from "./frame-messages.ts";
+import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Browser } from "playwright-core";
 import type { Service } from "@screens/client";
-import { FILE_FIXTURES, FIXTURES } from "./fixtures.ts";
+import { noise, FIXTURES } from "./fixtures.ts";
 
 export async function verifyBridge(browser: Browser, home: string, screenId: string, service: Service, secret: string, origins: readonly string[], messagesOnly = false, adapterHost: "claude" | "codex" = "codex"): Promise<Record<string, unknown>> {
   const adapter = new Client({ name: "screens-bridge-host", version: "1" });
@@ -166,7 +167,8 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     await tool("focus_item", { screenId });
     await appFrame.waitForFunction(() => (window as any).__screensTest.probe(["view"]).view.focus === "none", null, { timeout: 8000 });
     const file = path.join(home, "bridge-upload.png");
-    fs.writeFileSync(file, FILE_FIXTURES["noise-a"]!.bytes());
+    // New bytes on every run: a file the library already holds sends no chunks.
+    fs.writeFileSync(file, noise(randomInt(1, 2 ** 31)));
     const cdp = await context.newCDPSession(page);
     const data = { items: [], files: [file], dragOperationsMask: 1 };
     for (const [type, x] of [["dragEnter", 1], ["dragOver", 400], ["drop", 700]] as const) await cdp.send("Input.dispatchDragEvent", { type, x, y: 600, data });
