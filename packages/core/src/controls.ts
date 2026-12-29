@@ -48,7 +48,6 @@ export const CONTROLS_MAX = 200, PANELS_MAX = 20, CONTROL_NAME_MAX = 120, STATE_
 export const SAVED_CONTROLS_MAX = 400_000;
 
 const TYPES: ReadonlySet<string> = new Set<ControlType>(["slider", "toggle", "text", "color", "select", "stepper", "angle", "range", "pad", "vector", "anchor", "seed", "path", "progress", "image", "spring", "easing", "monitor", "action", "folder"]);
-const ANCHORS: readonly string[] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown, max: number): string | null => (typeof v === "string" && v.length > 0 && v.length <= max ? v : null);
@@ -166,39 +165,52 @@ function rowOf(panel: string, raw: unknown): ControlRow | null {
 
 // ── Values ──
 
-const TRANSITION_KEYS = new Set(["type", "stiffness", "damping", "mass", "visualDuration", "bounce", "duration", "ease"]);
-function isTransition(v: unknown): boolean {
-  if (!isObj(v) || Object.entries(v).some(([k, x]) => !TRANSITION_KEYS.has(k) || (k !== "type" && k !== "ease" && !(isNum(x) && x >= 0 && x <= 10_000)))) return false;
-  if (v.type === "spring") return v.ease === undefined && v.stiffness !== 0 && v.mass !== 0;
-  return v.type === "easing" && Array.isArray(v.ease) && v.ease.length === 4 && v.ease.every(isNum) && inside(v.ease[0], 0, 1) && inside(v.ease[2], 0, 1);
-}
-const inside = (v: unknown, lo: number | undefined, hi: number | undefined): boolean => isNum(v) && v >= (lo ?? -Infinity) && v <= (hi ?? Infinity);
-const span = (r: { readonly min?: number; readonly max?: number }): string => `${r.min ?? "any"} to ${r.max ?? "any"}`;
-const TRANSITION_HINT = 'a transition, such as {"type":"spring","visualDuration":0.4,"bounce":0.2} or {"type":"easing","duration":0.3,"ease":[0.25,0.1,0.25,1]}';
-
-/** What a control takes, when v is not that; null when it is. loose: a design's own default, which may sit outside its range. */
-export function valueError(r: ControlRow, v: ControlValue, loose = false): string | null {
-  const num = (w: string) => (loose ? isNum(v) : inside(v, r.min, r.max)) ? null : `${w} from ${span(r)}`;
-  switch (r.type) {
-    case "slider": case "progress": return num("a number");
-    case "angle": return num("degrees");
-    case "stepper": case "seed": return isNum(v) && !Number.isInteger(v) && Number.isInteger(r.step ?? 1) ? `a whole number from ${span(r)}` : num("a whole number");
-    case "toggle": return typeof v === "boolean" ? null : "true or false";
-    case "text": case "path": return typeof v === "string" && v.length <= 20_000 ? null : "text";
-    case "color": return typeof v === "string" && v.length > 0 && v.length <= 1000 && !/url\(|image-set\(|[;{}]/i.test(v) ? null : "a CSS color or gradient";
-    case "select": return !r.options?.length || r.options.some((o) => o.value === v) ? null : `one of ${r.options.map((o) => JSON.stringify(o.value)).join(", ").slice(0, 200)}`;
-    case "anchor": return ANCHORS.includes(v as string) ? null : `one of ${ANCHORS.join(", ")}`;
-    case "range": return Array.isArray(v) && v.length === 2 && v.every((x) => (loose ? isNum(x) : inside(x, r.min, r.max))) && (v[0] as number) <= (v[1] as number) ? null : `[low, high] from ${span(r)}`;
-    case "pad": return isObj(v) && Object.keys(v).length === 2 && (loose ? isNum(v.x) && isNum(v.y) : inside(v.x, r.x!.min, r.x!.max) && inside(v.y, r.y!.min, r.y!.max)) ? null : `{x, y} with x from ${span(r.x ?? {})} and y from ${span(r.y ?? {})}`;
-    case "vector": {
-      const n = Array.isArray(r.def) ? r.def.length : null;
-      return Array.isArray(v) && v.length >= 2 && v.length <= 4 && (n === null || v.length === n) && v.every((x, i) => (loose ? isNum(x) : inside(x, r.mins?.[i], r.maxs?.[i]))) ? null : `${n ?? "2 to 4"} numbers`;
-    }
-    case "image": return typeof v === "string" && (v === "" || r.options?.some((o) => o.value === v) || /^data:image\/(png|jpeg|webp|gif|avif|svg\+xml)[;,]/i.test(v)) ? null : "one of its options or a data:image URL";
-    case "spring": case "easing": return isTransition(v) ? null : TRANSITION_HINT;
-    case "action": case "monitor": case "folder": return "no value";
+/** The rules for a value. The toolkit runs this function's own source inside the page, so a page and the canvas always take the
+ *  same values. It must stay self-contained: use nothing from outside it. */
+export function controlRules() {
+  const ANCHORS: readonly unknown[] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
+  const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const TRANSITION_KEYS = new Set(["type", "stiffness", "damping", "mass", "visualDuration", "bounce", "duration", "ease"]);
+  function isTransition(v: unknown): boolean {
+    if (!isObj(v) || Object.entries(v).some(([k, x]) => !TRANSITION_KEYS.has(k) || (k !== "type" && k !== "ease" && !(isNum(x) && x >= 0 && x <= 10_000)))) return false;
+    if (v.type === "spring") return v.ease === undefined && v.stiffness !== 0 && v.mass !== 0;
+    return v.type === "easing" && Array.isArray(v.ease) && v.ease.length === 4 && v.ease.every(isNum) && inside(v.ease[0], 0, 1) && inside(v.ease[2], 0, 1);
   }
+  const inside = (v: unknown, lo: number | undefined, hi: number | undefined): boolean => isNum(v) && v >= (lo ?? -Infinity) && v <= (hi ?? Infinity);
+  const span = (r: { readonly min?: number; readonly max?: number }): string => `${r.min ?? "any"} to ${r.max ?? "any"}`;
+  const TRANSITION_HINT = 'a transition, such as {"type":"spring","visualDuration":0.4,"bounce":0.2} or {"type":"easing","duration":0.3,"ease":[0.25,0.1,0.25,1]}';
+
+  /** What a control takes, when v is not that; null when it is. loose: a design's own default, which may sit outside its range. */
+  function valueError(r: ControlRow, v: ControlValue, loose = false): string | null {
+    const num = (w: string) => (loose ? isNum(v) : inside(v, r.min, r.max)) ? null : `${w} from ${span(r)}`;
+    switch (r.type) {
+      case "slider": case "progress": return num("a number");
+      case "angle": return num("degrees");
+      case "stepper": case "seed": return isNum(v) && !Number.isInteger(v) && Number.isInteger(r.step ?? 1) ? `a whole number from ${span(r)}` : num("a whole number");
+      case "toggle": return typeof v === "boolean" ? null : "true or false";
+      case "text": case "path": return typeof v === "string" && v.length <= 20_000 ? null : "text";
+      case "color": return typeof v === "string" && v.length > 0 && v.length <= 1000 && !/url\(|image-set\(|[;{}]/i.test(v) ? null : "a CSS color or gradient";
+      case "select": return !r.options?.length || r.options.some((o) => o.value === v) ? null : `one of ${r.options.map((o) => JSON.stringify(o.value)).join(", ").slice(0, 200)}`;
+      case "anchor": return ANCHORS.includes(v) ? null : `one of ${ANCHORS.join(", ")}`;
+      case "range": return Array.isArray(v) && v.length === 2 && v.every((x) => (loose ? isNum(x) : inside(x, r.min, r.max))) && (v[0] as number) <= (v[1] as number) ? null : `[low, high] from ${span(r)}`;
+      case "pad": return isObj(v) && Object.keys(v).length === 2 && (loose ? isNum(v.x) && isNum(v.y) : inside(v.x, r.x!.min, r.x!.max) && inside(v.y, r.y!.min, r.y!.max)) ? null : `{x, y} with x from ${span(r.x ?? {})} and y from ${span(r.y ?? {})}`;
+      case "vector": {
+        const n = Array.isArray(r.def) ? r.def.length : null;
+        return Array.isArray(v) && v.length >= 2 && v.length <= 4 && (n === null || v.length === n) && v.every((x, i) => (loose ? isNum(x) : inside(x, r.mins?.[i], r.maxs?.[i]))) ? null : `${n ?? "2 to 4"} numbers`;
+      }
+      case "image": return typeof v === "string" && (v === "" || r.options?.some((o) => o.value === v) || /^data:image\/(png|jpeg|webp|gif|avif|svg\+xml)[;,]/i.test(v)) ? null : "one of its options or a data:image URL";
+      case "spring": case "easing": return isTransition(v) ? null : TRANSITION_HINT;
+      case "action": case "monitor": case "folder": return "no value";
+    }
+  }
+  const clipError = (v: ControlValue): string | null =>
+    isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([k, x]) => (k === "at" && inside(x, 0, 600)) || (k === "duration" && inside(x, 0.01, 600)) || (k === "transition" && isTransition(x)))
+      ? null : `its changed at, duration or transition, such as {"at":0.3}`;
+  return { valueError, clipError, isTransition };
 }
+const { valueError, clipError, isTransition } = controlRules();
+export { valueError };
 
 export const controlRow = (d: Declared, path: string): ControlRow | undefined => {
   for (const p of d.panels) { const r = p.rows.find((x) => x.path === path && x.type !== "folder"); if (r) return r; }
@@ -210,9 +222,6 @@ export function clipOf(d: Declared, path: string): Clip | undefined {
   const k = path.slice(t.name.length + 1);
   return has(t.clips, k) ? t.clips[k] : undefined;
 }
-const clipError = (v: ControlValue): string | null =>
-  isObj(v) && Object.keys(v).length > 0 && Object.entries(v).every(([k, x]) => (k === "at" && inside(x, 0, 600)) || (k === "duration" && inside(x, 0.01, 600)) || (k === "transition" && isTransition(x)))
-    ? null : `its changed at, duration or transition, such as {"at":0.3}`;
 
 /** Why this design does not take this value at this path; null when it does. */
 export function pathValueError(d: Declared, path: string, v: ControlValue | null): string | null {

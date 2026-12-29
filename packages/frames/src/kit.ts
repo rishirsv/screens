@@ -2,7 +2,7 @@
 // before the design's own scripts. It knows no particular design: a design declares controls, states and a timeline, and the
 // canvas draws the tools for them. Messages to the canvas are data only: {kind:"kit", m:{k, ...}}.
 
-import type { SavedControls } from "@screens/core";
+import { controlRules, type SavedControls } from "@screens/core";
 
 /** What a page starts with. live: a person can use it at once, with no canvas around it (an exported file). */
 export interface KitStart { readonly saved?: SavedControls; readonly live?: boolean }
@@ -109,15 +109,17 @@ const flat = (name, cfg, pre, out) => {
   return out;
 };
 const put = (o, path, v) => { const p = path.split("."); let n = o; while (p.length > 1) n = n[p.shift()] ??= {}; n[p[0]] = v; };
-// A saved value that no longer suits its control falls back to the default. The canvas reports it.
-const suits = (r, v) => { const d = r.def; if (d === undefined || typeof v !== typeof d || Array.isArray(v) !== Array.isArray(d)) return false; if (r.type === "select") return r.options.some((o) => o.value === v); if (typeof v === "number") return Number.isFinite(v); if (Array.isArray(d)) return v.length === d.length; return r.type !== "pad" || Number.isFinite(v.x) && Number.isFinite(v.y); };
-const fit = (r, v) => (typeof v === "number" && typeof r.min === "number" ? clamp(v, r.min, r.max) : v);
+// The document's own rules, so the page takes exactly what the canvas does. A saved value that no longer suits its control
+// falls back to the default, and the canvas reports it. A default may sit outside its range.
+const { valueError } = (${controlRules.toString()})(), isDef = (r, v) => JSON.stringify(v) === JSON.stringify(r.def);
+const suits = (r, v) => v !== undefined && (isDef(r, v) || valueError(r, v) === null);
+const fit = (r, v) => (typeof v === "number" && typeof r.min === "number" && !isDef(r, v) ? clamp(v, r.min, r.max) : v);
 const panels = new Map(); let watched = false;
 function dial(name, config, opts) {
   name = String(name); const { rows, extra } = flat(name, config || {}, "", { rows: [], extra: {} }), vals = {}, live = extra, subs = new Set(), row = (p) => rows.find((r) => r.path === p && "def" in r);
-  for (const r of rows) if ("def" in r) { const s = (boot.values || {})[name + "." + r.path]; vals[r.path] = suits(r, s) ? fit(r, s) : r.def; put(live, r.path, copy(vals[r.path])); }
+  for (const r of rows) if ("def" in r) { const s = (boot.values || {})[name + "." + r.path]; vals[r.path] = suits(r, s) ? s : r.def; put(live, r.path, copy(vals[r.path])); }
   const tell = () => { for (const f of [...subs]) guard(f, live); };
-  const write = (path, v, quiet) => { const r = row(path); if (!r || !suits(r, v)) return false; v = fit(r, v); vals[path] = v; put(live, path, copy(v)); tell(); if (!quiet) send("values", { values: { [name + "." + path]: v } }); return true; };
+  const write = (path, v, quiet) => { const r = row(path); if (!r) return false; v = fit(r, v); if (!suits(r, v)) return false; vals[path] = v; put(live, path, copy(v)); tell(); if (!quiet) send("values", { values: { [name + "." + path]: v } }); return true; };
   const playing = new Map();
   const p = {
     write, act: (path) => { if (rows.some((r) => r.path === path && r.type === "action")) opts?.onAction?.(path); },
@@ -222,8 +224,8 @@ function gesture(target, o = {}) {
     else if (pts.size === 1) begin(e, "drag");
   });
   el.addEventListener("pointermove", (e) => {
-    if (!pts.has(e.pointerId) || !g) return; const q = { x: e.clientX, y: e.clientY };
-    if (g.kind === "pinch") { pts.set(e.pointerId, q); if (pts.size < 2) return; g.zoom = g.z0 + Math.log2(dist() / g.d0); move(e); return; }
+    if (!pts.has(e.pointerId) || !g) return; const q = { x: e.clientX, y: e.clientY }; pts.set(e.pointerId, q);
+    if (g.kind === "pinch") { if (pts.size < 2) return; g.zoom = g.z0 + Math.log2(dist() / g.d0); move(e); return; }
     const dx = q.x - g.startX, dy = q.y - g.startY;
     if (!g.on) {
       if (Math.hypot(dx, dy) < 6) return;

@@ -11,6 +11,8 @@ An object whose script uses `window.screens` declares controls, states and a tim
 - `proto-try-unavailable`: without the check browser, `try_object` returns `unavailable`.
 - `proto-set`: `set_controls` saves values and a state, all or nothing; `null` returns a control to its default; the source is unchanged.
 - `proto-keep-edits`: saved values survive `edit_object` and `update_object`, and an update that removes a control lists its value in `dropped`.
+- `proto-narrowed`: an update that narrows a control's range lists a saved value now outside it in `dropped`, and both `try_object` and the canvas show the default, not the nearest limit.
+- `proto-late-pinch`: a second finger that joins after the first has moved starts the pinch at zoom 0, with no jump.
 - `proto-interact`: with the Interact pointer, a click reaches the design; a control changed in the panel shows in `get_view` as `trying` and saves nothing until Keep. The person's undo after Keep takes the document back, and the value is unsaved in the panel again.
 - `proto-comment-view`: a comment written after changing a control carries `view`, and `current` turns false after the object changes.
 - `proto-saved-output`: saved values show in the stored poster, `get_poster`, an HTML export and a duplicate.
@@ -98,6 +100,24 @@ expect last.status=committed last.dropped.size=1 last.dropped~=Timer.Loud
 wait frames.@A.load=ready
 inside @A text #mins
 expect last="7 min"
+```
+
+```screens id=proto-narrowed
+add_object title=Pad height=200 as=@A files='[{"path":"index.html","content":"<p id=out data-pid=out></p><script>screens.dial(\"Pad\",{Size:[2,0,10]}).subscribe(v=>out.textContent=\"size \"+v.Size)</script>"}]'
+set_controls itemId=@A values='{"Pad.Size":8}' expectedRevision=1
+update_object itemId=@A expectedRevision=2 files='[{"path":"index.html","content":"<p id=out data-pid=out></p><script>screens.dial(\"Pad\",{Size:[2,0,5]}).subscribe(v=>out.textContent=\"size \"+v.Size)</script>"}]'
+expect last.status=committed last.dropped.size=1 last.dropped~=Pad.Size
+try_object itemId=@A steps='[{"read":"out"}]'
+expect last.texts.0="size 2"
+wait frames.@A.load=ready
+inside @A text #out
+expect last="size 2"
+```
+
+```screens id=proto-late-pinch
+add_object title=Pinch width=400 height=300 as=@A files='[{"path":"index.html","content":"<body style=\"margin:0\"><div id=pad style=\"width:400px;height:200px;background:#eef\"></div><p id=out data-pid=out>none</p><button id=run data-pid=run>Run</button><script>let z=null;screens.gesture(\"#pad\",{pinch:true,onMove(g){z=g.zoom}});const f=(t,id,x)=>pad.dispatchEvent(new PointerEvent(t,{bubbles:true,pointerId:id,clientX:x,clientY:100,buttons:1}));run.onclick=()=>{f(\"pointerdown\",1,100);f(\"pointermove\",1,140);f(\"pointerdown\",2,200);f(\"pointermove\",1,140);const a=z;f(\"pointermove\",2,260);out.textContent=\"zoom \"+a.toFixed(2)+\" then \"+z.toFixed(2);f(\"pointerup\",1,140);f(\"pointerup\",2,260)}</script></body>"}]'
+try_object itemId=@A steps='[{"tap":"run"},{"read":"out"}]'
+expect last.texts.0="zoom 0.00 then 1.00"
 ```
 
 ```screens id=proto-interact
