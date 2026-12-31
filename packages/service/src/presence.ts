@@ -296,7 +296,7 @@ export function createPresence(deps: PresenceDeps): Presence {
 function describe(op: Operation): { verb: CallVerb; targets: ItemId[]; added: { id: ItemId; x: number | undefined; y: number | undefined } | null } {
   switch (op.type) {
     case "addItem": return { verb: "add", targets: [op.item.id], added: { id: op.item.id, x: op.item.x, y: op.item.y } };
-    case "updateSnapshot": case "editObject": return { verb: "update", targets: [op.itemId], added: null };
+    case "updateSnapshot": case "editObject": case "setControls": return { verb: "update", targets: [op.itemId], added: null };
     case "moveItems": return { verb: "arrange", targets: op.moves.map((m) => m.itemId), added: null };
     case "resizeItems": return { verb: "arrange", targets: op.sizes.map((m) => m.itemId), added: null };
     case "retitleItem": return { verb: "retitle", targets: [op.itemId], added: null };

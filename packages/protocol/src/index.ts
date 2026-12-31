@@ -1,7 +1,7 @@
 // Wire messages between the local service and its clients (canvas, MCP adapter, CLI).
 // Only @screens/service and @screens/client import this package.
 
-import type { AssetManifest, CatalogChange, ExportFormat, ObjectDelta, FolderId, GuardedInverse, ItemId, Layout, LibraryCatalog, LibraryOperation, LibraryRef, MediaEntry, MediaSort, Operation, OperationError, OperationId, PasteTarget, Placement, Point, Rect, ScreenDoc, ScreenId, SessionId, SnapshotWarning, ThreadId } from "@screens/core";
+import type { AssetManifest, CatalogChange, ControlValues, ExportFormat, ObjectDelta, FolderId, GuardedInverse, ItemId, Layout, LibraryCatalog, LibraryOperation, LibraryRef, MediaEntry, MediaSort, Operation, OperationError, OperationId, PasteTarget, Placement, Point, Rect, ScreenDoc, ScreenId, SessionId, SnapshotWarning, ThreadId } from "@screens/core";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -11,6 +11,10 @@ export interface SnapshotCheck {
   readonly contentVersion: string;
   readonly poster: { readonly hash: string; readonly width: number; readonly height: number } | null;
   readonly warnings: readonly SnapshotWarning[];
+  /** What the page declared for a person to try, one line per panel. Absent when it declares nothing. */
+  readonly controls?: string;
+  /** Saved values and state the page no longer takes. They stay saved and are not used. */
+  readonly dropped?: readonly string[];
 }
 
 export type Outcome =
@@ -47,7 +51,9 @@ export interface MediaSearchResult { readonly total: number; readonly items: rea
  *  has (scroll, grid or present) and the page at the top of it, or the slide presented. viewport stays in stored world
  *  units in every view. */
 export interface ViewContext { readonly viewId: string; readonly focused: ItemId | null; readonly interacting: ItemId | null; readonly selection: readonly ItemId[]; readonly viewport: Rect; readonly busy: boolean; readonly activeThread: ThreadId | null;
-  readonly pages?: { readonly view: PagesView; readonly page: number } | null }
+  readonly pages?: { readonly view: PagesView; readonly page: number } | null;
+  /** The control values and state the person has changed on one object and not kept. */
+  readonly trying?: { readonly itemId: ItemId; readonly state?: string; readonly values: ControlValues } | null }
 export type PagesView = "scroll" | "grid" | "present";
 export type ViewCommand =
   | { readonly id: string; readonly kind: "show"; readonly itemIds: readonly ItemId[]; readonly issuedAt: number }
@@ -161,6 +167,10 @@ export type ClientMessage =
   /** The object's picture at its committed size. A requested version or size (widthxheight) must match.
    *  pieces crops it to their union. Answer: PosterAnswer. */
   | { readonly t: "poster"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId; readonly pieces?: readonly string[]; readonly contentVersion?: string; readonly size?: string }
+  /** An object's declared controls with their defaults and saved values. Answer: { controls: string }, "" when it declares none. */
+  | { readonly t: "controls"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId }
+  /** Runs a fresh copy of an object with real input. Saves nothing. Answer: TryAnswer. */
+  | { readonly t: "try"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId; readonly values?: ControlValues; readonly steps: readonly unknown[] }
   /** An object drawn at 2x for Copy as image, as base64 PNG. Never stored. */
   | { readonly t: "still"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId; readonly contentVersion: string }
   /** One overview image of a Screen from its stored pictures, with a legend. Answer: MontageAnswer. */
@@ -246,6 +256,11 @@ export type ServerMessage =
   /** To library subscribers after every catalog commit, never before. */
   | { readonly t: "catalog"; readonly version: number; readonly changes: readonly CatalogChange[]; readonly opId: OperationId | null; readonly sessionId: SessionId | null }
   | { readonly t: "libraryHistory"; readonly canUndo: boolean; readonly canRedo: boolean };
+
+/** pictures are base64 JPEG. The step that failed is the last one. */
+export type TryAnswer = { readonly status: "unavailable"; readonly reason: string } | { readonly status: "ran"; readonly contentVersion: string;
+  readonly steps: readonly { readonly ok: boolean; readonly message?: string }[]; readonly texts: readonly string[]; readonly pictures: readonly string[];
+  readonly values: ControlValues; readonly state?: string; readonly errors: readonly string[] };
 
 /** An object's picture for its current content. hash is null when it cannot be rendered (warnings say why). */
 export interface PosterAnswer {

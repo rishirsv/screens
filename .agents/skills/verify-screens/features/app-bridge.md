@@ -12,6 +12,8 @@ A stand-in host relays MCP Apps messages to the real adapter while the canvas ru
 
 - Both: when the host offers its large view, the view asks for it on load. If the host refuses because no click or key press came with the request, the view asks once more on the first press, with the press stamp. It stops asking once the host grants the view.
 
+- Both: Interact works in the embedded view (`interact`). A control changes the live page, Keep saves through the relay without reloading it, and two versions compare side by side.
+
 - Both: Export hands the file to a host that saves files (`bridge-live`), and otherwise says to open the Screen in a browser (`bridge-claude`).
 
 - `bridge-claude`: the Claude adapter opens the same interactive library and Screen, relays edits and events, and returns a working browser fallback.
@@ -26,12 +28,12 @@ A stand-in host relays MCP Apps messages to the real adapter while the canvas ru
 
 ```screens id=bridge-live
 probe bridge
-expect last.exports=true last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.annotations=true last.focusedWheel=true last.standardsMode=true last.browserTabIgnored=true last.libraryInput=true last.draftProgress=true last.leftScreen=true last.libraryLinks=true last.onDemandCover=true last.resource=true last.opened=true last.viewScreen=true last.live=true last.pending=true last.selection=true last.reconnect=true last.teardown=true last.sandbox=allow-scripts last.fetch=blocked last.assets=true last.localRequests=0 last.uploadChunks>1
+expect last.exports=true last.interact=true last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.annotations=true last.focusedWheel=true last.standardsMode=true last.browserTabIgnored=true last.libraryInput=true last.draftProgress=true last.leftScreen=true last.libraryLinks=true last.onDemandCover=true last.resource=true last.opened=true last.viewScreen=true last.live=true last.pending=true last.selection=true last.reconnect=true last.teardown=true last.sandbox=allow-scripts last.fetch=blocked last.assets=true last.localRequests=0 last.uploadChunks>1
 ```
 
 ```screens id=bridge-claude
 probe bridge-claude
-expect last.exports=true last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.resource=true last.libraryInput=true last.annotations=true last.browserTabIgnored=true last.live=true last.teardown=true last.localRequests=0
+expect last.exports=true last.interact=true last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.resource=true last.libraryInput=true last.annotations=true last.browserTabIgnored=true last.live=true last.teardown=true last.localRequests=0
 ```
 
 ```screens id=bridge-no-relay

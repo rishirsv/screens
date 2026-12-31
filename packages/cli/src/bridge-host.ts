@@ -1,12 +1,13 @@
 // Dev-only MCP Apps host. Relays postMessage tools/call to a real stdio adapter.
 import { verifyFrameMessages } from "./frame-messages.ts";
+import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Browser } from "playwright-core";
 import type { Service } from "@screens/client";
-import { FILE_FIXTURES, FIXTURES } from "./fixtures.ts";
+import { noise, FIXTURES } from "./fixtures.ts";
 
 export async function verifyBridge(browser: Browser, home: string, screenId: string, service: Service, secret: string, origins: readonly string[], messagesOnly = false, adapterHost: "claude" | "codex" = "codex"): Promise<Record<string, unknown>> {
   const adapter = new Client({ name: "screens-bridge-host", version: "1" });
@@ -70,7 +71,8 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if (!id) throw new Error("add_object did not return an item ID");
     await appFrame.locator(`[data-item="${id}"]`).waitFor({ timeout: 15000 });
     await appFrame.locator(`[data-item="${id}"][data-load="ready"]`).waitFor({ timeout: 15000 });
-    const snap = appFrame.locator(`[data-item="${id}"] iframe`);
+    // During an edit the old page stays, hidden from assistive technology, until the new one is ready.
+    const snap = appFrame.locator(`[data-item="${id}"] iframe:not([aria-hidden])`);
     if (await snap.getAttribute("sandbox") !== "allow-scripts") throw new Error("snapshot sandbox is not allow-scripts only");
     await snap.contentFrame().locator("#probe").filter({ hasText: "blocked" }).waitFor({ timeout: 10000 });
     // A srcdoc document never enters quirks mode, so the CSP meta before the doctype keeps the validator's layout rules.
@@ -165,7 +167,8 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     await tool("focus_item", { screenId });
     await appFrame.waitForFunction(() => (window as any).__screensTest.probe(["view"]).view.focus === "none", null, { timeout: 8000 });
     const file = path.join(home, "bridge-upload.png");
-    fs.writeFileSync(file, FILE_FIXTURES["noise-a"]!.bytes());
+    // New bytes on every run: a file the library already holds sends no chunks.
+    fs.writeFileSync(file, noise(randomInt(1, 2 ** 31)));
     const cdp = await context.newCDPSession(page);
     const data = { items: [], files: [file], dragOperationsMask: 1 };
     for (const [type, x] of [["dragEnter", 1], ["dragOver", 400], ["drop", 700]] as const) await cdp.send("Input.dispatchDragEvent", { type, x, y: 600, data });
@@ -240,6 +243,26 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
       const view = (window as any).__screensTest.probe(["view"]).view;
       return view.focus === `focused:${id}` && view.camera.y === -252 && !view.moving;
     }, wheel.itemId, { timeout: 5000 });
+    // Interact in the embedded view: a control changes the live page, Keep saves through the relay without reloading it, and versions compare.
+    const tuned = (await tool("add_object", { screenId, title: "Tuned", x: 1000, y: 0, width: 400, height: 300, files: [{ path: "index.html", content: "<p id='out' data-pid='out'></p><script>window.born=performance.now();screens.dial('Look',{Loud:true}).subscribe(v=>out.textContent=v.Loud?'loud':'quiet')</script>" }] })).structuredContent as { itemId: string; controls?: string };
+    if (!tuned.controls?.includes("Loud")) throw new Error("add_object did not list the declared control");
+    await tool("focus_item", { screenId, itemId: tuned.itemId });
+    await appFrame.locator(`[data-item="${tuned.itemId}"][data-load="ready"]`).waitFor({ timeout: 10000 });
+    await appFrame.getByRole("button", { name: "Interact", exact: true }).first().click();
+    const tunedPage = appFrame.locator(`[data-item="${tuned.itemId}"] iframe:not([aria-hidden])`).contentFrame(), born = await tunedPage.locator("#out").evaluate(() => (window as any).born as number);
+    await appFrame.getByRole("switch", { name: "Loud" }).click();
+    await tunedPage.locator("#out").filter({ hasText: "quiet" }).waitFor({ timeout: 5000 });
+    await appFrame.getByRole("button", { name: "Keep", exact: true }).click();
+    await appFrame.locator(".screens-interact-foot").waitFor({ state: "detached", timeout: 10000 });
+    const kept = (await service.read(screenId)).items[tuned.itemId] as { saved?: { values: Record<string, unknown> } };
+    if (kept.saved?.values["Look.Loud"] !== false) throw new Error("Keep did not save the control in the embedded view");
+    if (await tunedPage.locator("#out").evaluate(() => (window as any).born as number) !== born) throw new Error("Keep reloaded the page");
+    await appFrame.getByRole("button", { name: "Save version" }).click();
+    await appFrame.getByRole("switch", { name: "Loud" }).click();
+    await appFrame.getByRole("button", { name: "Compare versions" }).click();
+    for (const [n, text] of [[1, "quiet"], [2, "loud"]] as const) await appFrame.locator(`[data-tile="${n}"] iframe`).contentFrame().locator("#out").filter({ hasText: text }).waitFor({ timeout: 10000 });
+    await appFrame.getByRole("button", { name: "Stop comparing" }).click();
+    await page.keyboard.press("v");
     // Library links in the srcdoc view navigate in place, and a page without a stored poster gets its cover through the relay.
     const deck = (await tool("create_screen", { title: "Bridge deck", layout: "slides" })).structuredContent as { id: string };
     const slide = (await tool("add_object", { screenId: deck.id, title: "Slide", files: [{ path: "index.html", content: "<!doctype html><html><body style='margin:0;background:rgb(200,40,40)'><h1 data-pid='t'>Deck</h1></body></html>" }] })).structuredContent as { itemId: string };
@@ -272,7 +295,7 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if ((await service.inspect(secret)).conns.some((c) => c.sessionId === viewSession)) throw new Error("teardown left the canvas connected");
     if (requests.length) throw new Error(`page requested local origins: ${requests.join(", ")}`);
     if ((await displayRequests()).length !== 2) throw new Error(`the view kept asking for the large view after the host granted it: ${JSON.stringify(await displayRequests())}`);
-    return { exports: true, largeView: true, copyImage: true, copyFallback: true, askAgent: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
+    return { exports: true, interact: true, largeView: true, copyImage: true, copyFallback: true, askAgent: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
   } catch (e) {
     const frame = page.frames().find((f) => f !== page.mainFrame());
     const images = await frame?.evaluate(() => [...document.querySelectorAll("[data-item]")].map((el) => { const img = el.querySelector("img"); return { id: el.getAttribute("data-item"), width: img?.naturalWidth, src: img?.currentSrc.slice(0, 30) }; })).catch(() => null);

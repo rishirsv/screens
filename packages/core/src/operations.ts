@@ -5,6 +5,7 @@ import type { AssetManifest, Author, CanvasItem, PagedLayout, Comment, CommentId
 import { CLIENT_ID, COMMENTS_PER_THREAD_MAX, COMMENT_MAX, HEX_COLOR, ITEMS_MAX, ITEM_SIZE_MAX, ITEM_SIZE_MIN, STROKES_MAX, STROKE_MAX_POINTS, STROKE_SIZE_MAX, THREADS_MAX, TITLE_MAX } from "./limits.ts";
 import { reanchorArea, type ThreadPosition } from "./comments.ts";
 import { readDoc } from "./model.ts";
+import { mergeSaved, savedControlsError, savedKey, viewError, type ControlValue, type SavedControls, type TriedView } from "./controls.ts";
 import { PAGE_SIZE, byStack, isPagedLayout, pageOrder, pageRect } from "./pages.ts";
 import { PieceError, applyEdits, checkClassOf, isTextMedia, pieceTree, restoreSteps, row, stamp, type ObjectDelta, type EditInput, type Files, type PieceNode, type PieceStep } from "./pieces.ts";
 
@@ -14,7 +15,7 @@ type ItemFields<T> = Omit<T, "revision" | "z" | "x" | "y" | "posterHash" | "post
 export type NewItem = ItemFields<HtmlSnapshotItem> | ItemFields<ReferenceImageItem>;
 export interface NewStroke { readonly id: StrokeId; readonly anchor: StrokeAnchor; readonly points: readonly StrokePoint[]; readonly color: string; readonly size: number }
 /** Author and time come from the Context, never from the client. */
-export interface NewComment { readonly id: CommentId; readonly text: string }
+export interface NewComment { readonly id: CommentId; readonly text: string; readonly view?: TriedView }
 export interface NewThread extends ThreadPosition { readonly id: ThreadId; readonly comment: NewComment }
 
 export type Operation =
@@ -52,6 +53,9 @@ export type Operation =
   /** Edits pieces of an object's HTML, all or nothing, against its current source: targets resolve at commit time, so
    *  edits to other pieces in between are kept. An empty list only stamps ids on an object saved before pieces had them. */
   | { readonly type: "editObject"; readonly itemId: ItemId; readonly edits: readonly EditInput[]; readonly expectedRevision?: Revision }
+  /** Keeps control values and the opening state on an object, by control path. null removes one, so the design's own value
+   *  shows again. The content does not change. */
+  | { readonly type: "setControls"; readonly itemId: ItemId; readonly values: Readonly<Record<string, ControlValue | null>>; readonly state?: string | null; readonly expectedRevision?: Revision }
   /** All or nothing. */
   | { readonly type: "batch"; readonly ops: readonly Operation[] };
 
@@ -164,13 +168,18 @@ export interface Context {
 export interface SnapshotContent {
   readonly itemId: ItemId; readonly contentVersion: string; readonly entry: string;
   readonly manifest: AssetManifest; readonly width: number; readonly height: number;
+  /** The values it will open with. */
+  readonly saved?: SavedControls;
+  /** Set when an operation only keeps values on content already here: the paths and state it names, for the service to check. */
+  readonly kept?: { readonly values: Readonly<Record<string, ControlValue | null>>; readonly state?: string | null };
 }
 
 /** Every snapshot content `op` brings, in order. An update to a missing item or a non-snapshot is skipped:
  *  applyOperation reports that error. Sizes come from the op or the current document. Pure. */
 export function snapshotContents(doc: ScreenDoc, op: Operation): SnapshotContent[] {
   const out: SnapshotContent[] = [];
-  const size = new Map<ItemId, { width: number; height: number }>();
+  const size = new Map<ItemId, { width: number; height: number }>(), now = new Map<ItemId, SnapshotContent>();
+  const put = (c: SnapshotContent) => { now.set(c.itemId, c); out.push(c); };
   // A page is always the page size, whatever the op says (see addItem).
   const page = doc.layout ? PAGE_SIZE[doc.layout] : null;
   const walk = (o: Operation): void => {
@@ -182,15 +191,28 @@ export function snapshotContents(doc: ScreenDoc, op: Operation): SnapshotContent
       const it = o.item;
       const s = page ?? { width: it.width, height: it.height };
       size.set(it.id, s);
-      out.push({ itemId: it.id, contentVersion: it.contentVersion, entry: it.entry, manifest: it.assetManifest, width: s.width, height: s.height });
+      put({ itemId: it.id, contentVersion: it.contentVersion, entry: it.entry, manifest: it.assetManifest, width: s.width, height: s.height, ...(it.saved ? { saved: it.saved } : {}) });
     } else if (o.type === "updateSnapshot") {
       const cur = doc.items[o.itemId];
       const s = size.get(o.itemId) ?? (cur?.kind === "html-snapshot" ? cur : null);
-      if (s) out.push({ itemId: o.itemId, contentVersion: o.contentVersion, entry: o.entry, manifest: o.assetManifest, width: s.width, height: s.height });
+      const saved = now.get(o.itemId)?.saved ?? (cur?.kind === "html-snapshot" ? cur.saved : undefined);
+      if (s) put({ itemId: o.itemId, contentVersion: o.contentVersion, entry: o.entry, manifest: o.assetManifest, width: s.width, height: s.height, ...(saved ? { saved } : {}) });
+    } else if (o.type === "setControls") {
+      const it = doc.items[o.itemId];
+      const cur: SnapshotContent | null = now.get(o.itemId) ?? (it?.kind === "html-snapshot" ? { itemId: it.id, contentVersion: it.contentVersion, entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, saved: it.saved } : null);
+      if (!cur || controlsError(o)) return;
+      const { saved: before, ...content } = cur, saved = mergeSaved(before, o.values, o.state), s = size.get(o.itemId) ?? cur;
+      put({ ...content, width: s.width, height: s.height, ...(saved ? { saved } : {}), kept: { values: o.values, ...(o.state === undefined ? {} : { state: o.state }) } });
     }
   };
   walk(op);
   return out;
+}
+
+/** The shape of a setControls. Whether the design has these controls is for its page to say, so the service checks that. */
+function controlsError(o: Extract<Operation, { type: "setControls" }>): string | null {
+  if (!o.values || typeof o.values !== "object" || Array.isArray(o.values)) return "values must name controls";
+  return savedControlsError({ values: Object.fromEntries(Object.entries(o.values).filter(([, v]) => v !== null)), ...(o.state == null ? {} : { state: o.state }) });
 }
 
 class Fail extends Error {
@@ -372,6 +394,7 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       checkTitle(it.title);
       if (it.kind === "html-snapshot") {
         checkManifest(it.entry, it.assetManifest);
+        checkSaved(it.saved);
         for (const ref of it.sourceReferenceIds) if (d.items[ref]?.kind !== "reference-image") fail("invalid", `source reference ${ref} is not a reference image`);
       } else if (it.kind !== "reference-image") fail("invalid", `unknown item kind`);
       const z = it.z ?? Math.max(0, ...Object.values(d.items).map((i) => i.z)) + 1;
@@ -423,6 +446,18 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
         touchItem(d, cur, { width: s.width, height: s.height });
       }
       return;
+    case "setControls": {
+      const cur = existing(d, op.itemId);
+      if (cur.kind !== "html-snapshot") return fail("invalid", `${op.itemId} is not an object`);
+      checkRevision(cur.revision, op.expectedRevision, op.itemId);
+      const bad = controlsError(op); if (bad) fail("invalid", bad);
+      const saved = mergeSaved(cur.saved, op.values, op.state);
+      checkSaved(saved);
+      if (savedKey(saved) === savedKey(cur.saved)) return;
+      // contentVersion does not change. It is recorded so undo knows whether the old poster still fits (see restoreItem).
+      touchItem(d, cur, { saved, contentVersion: cur.contentVersion, ...posterFields(ctx.posters.get(op.itemId)) });
+      return;
+    }
     case "retitleItem": {
       const cur = existing(d, op.itemId);
       checkRevision(cur.revision, op.expectedRevision, op.itemId);
@@ -634,14 +669,17 @@ function restore(d: Draft, e: InverseEntry, ctx: Context): void {
     return;
   }
   const cur = d.items[e.id] ?? null;
+  // Kept values are undone on their own: an edit to the content since then stays, and only the old poster is dropped.
+  const kept = e.before !== null && e.after !== null && "saved" in e.after;
   if (e.after === null) { if (cur) fail("conflict", `item ${e.id} exists again`); }
   else {
     if (!cur) fail("conflict", `item ${e.id} was removed since this edit`);
-    for (const [k, v] of Object.entries(e.after)) if (k !== "revision" && !(d.layout && PLACED.has(k)) && !same((cur as unknown as Record<string, unknown>)[k], v)) fail("conflict", `item ${e.id} changed since this edit`);
+    for (const [k, v] of Object.entries(e.after)) if (k !== "revision" && !(kept && k !== "saved") && !(d.layout && PLACED.has(k)) && !same((cur as unknown as Record<string, unknown>)[k], v)) fail("conflict", `item ${e.id} changed since this edit`);
   }
   if (e.before === null) delete d.items[e.id];
   else if (!cur) d.items[e.id] = { ...(e.before as CanvasItem), revision: d.revision };
-  else d.items[e.id] = { ...cur, ...e.before, revision: d.revision } as CanvasItem;
+  else d.items[e.id] = { ...cur, ...(kept && !(["contentVersion", "posterHash", "posterSize"] as const).every((k) => same((cur as HtmlSnapshotItem)[k], (e.after as HtmlSnapshotItem)[k]))
+    ? { saved: (e.before as HtmlSnapshotItem).saved, ...posterFields() } : e.before), revision: d.revision } as CanvasItem;
   d.entries.push({ kind: "item", id: e.id, before: e.after, after: e.before });
 }
 
@@ -680,7 +718,8 @@ function newComment(d: Draft, c: NewComment, ctx: Context): Comment {
   for (const t of Object.values(d.threads)) if (t.comments.some((x) => x.id === c.id)) fail("conflict", `comment ${c.id} already exists`);
   const text = typeof c.text === "string" ? c.text.trim() : "";
   if (text.length === 0 || text.length > COMMENT_MAX) fail("invalid", `comments must be 1-${COMMENT_MAX} characters`);
-  return { id: c.id, author: ctx.author, text, createdAt: ctx.now };
+  if (c.view !== undefined) { const bad = viewError(c.view); if (bad) fail("invalid", bad); }
+  return { id: c.id, author: ctx.author, text, createdAt: ctx.now, ...(c.view ? { view: c.view } : {}) };
 }
 
 /** Finite x/y. An item anchor names an item here, and its point lies inside the item (0 to 1 on both axes). */
@@ -703,6 +742,9 @@ const AREA_ITEM_MAX = 1000;
 
 function checkRevision(actual: Revision, expected: Revision | undefined, id: string): void {
   if (expected !== undefined && expected !== actual) fail("conflict", `${id} is at revision ${actual}, expected ${expected}`);
+}
+function checkSaved(s: unknown): void {
+  const bad = s === undefined ? null : savedControlsError(s); if (bad) fail("invalid", bad);
 }
 function checkTitle(t: string): void {
   if (typeof t !== "string" || t.trim().length === 0 || t.length > TITLE_MAX) fail("invalid", `titles must be 1-${TITLE_MAX} characters`);
@@ -792,7 +834,7 @@ function writeObject(d: Draft, cur: HtmlSnapshotItem, files: Files, ctx: Context
   d.items[cur.id] = next;
   d.texts.set(cur.id, new Map(files.texts));
   const entryText = files.texts.get(cur.entry)!;
-  d.contents.set(cur.id, { itemId: cur.id, contentVersion, entry: cur.entry, manifest, width: next.width, height: next.height, inert: checkClassOf(entryText, manifest) === "inert" });
+  d.contents.set(cur.id, { itemId: cur.id, contentVersion, entry: cur.entry, manifest, width: next.width, height: next.height, ...(next.saved ? { saved: next.saved } : {}), inert: checkClassOf(entryText, manifest) === "inert" });
   return next;
 }
 
@@ -903,6 +945,7 @@ export function checkScreen(raw: unknown): { readonly ok: true; readonly doc: Sc
         for (const a of Object.values(it.assetManifest)) if (!CONTENT_HASH.test(a?.hash) || typeof a.mediaType !== "string") fail("invalid", `item ${key} has a bad manifest entry`);
         if (it.posterHash !== null && !CONTENT_HASH.test(it.posterHash)) fail("invalid", `item ${key} has a bad poster`);
         if (it.posterSize != null) checkGeometry(0, 0, it.posterSize.width, it.posterSize.height);
+        checkSaved(it.saved);
         if (!Array.isArray(it.sourceReferenceIds)) fail("invalid", `item ${key} has bad source references`);
         // A link may dangle: documents written before deletes cleared links keep them, and import must not refuse its own export.
         for (const ref of it.sourceReferenceIds) {
@@ -942,6 +985,7 @@ export function checkScreen(raw: unknown): { readonly ok: true; readonly doc: Sc
         if (!c || !CLIENT_ID.test(c.id) || commentIds.has(c.id)) fail("invalid", `thread ${key} has a bad or repeated comment id`);
         commentIds.add(c.id);
         if (typeof c.text !== "string" || c.text.trim() !== c.text || c.text.length === 0 || c.text.length > COMMENT_MAX) fail("invalid", `comments must be 1-${COMMENT_MAX} characters`);
+        if (c.view !== undefined) { const bad = viewError(c.view); if (bad) fail("invalid", bad); }
         author(c.author, `comment ${c.id}`);
         if (!Number.isFinite(c.createdAt) || c.createdAt <= last) fail("invalid", `thread ${key} comments are out of order`);
         last = c.createdAt;

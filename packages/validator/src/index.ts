@@ -9,13 +9,17 @@
 // content needs no capability. Anything else a page asks for is refused and reported.
 
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright-core";
-import type { AssetManifest, SnapshotWarning } from "@screens/core";
-import { HOST_CSP, hostResponse, inlineBundle } from "@screens/frames";
+import { NOTHING_DECLARED, declare, fitSaved, mergeSaved, pathValueError, type AssetManifest, type ControlValues, type Declared, type SavedControls, type SnapshotWarning } from "@screens/core";
+import { runSteps, type TryReport, type TryStep } from "./try.ts";
+export { TRY_LOOKS_MAX, TRY_STEPS_MAX, type TryStep } from "./try.ts";
+import { HOST_CSP, hostResponse, inlineBundle, withSaved } from "@screens/frames";
 
 export interface PageSource {
   readonly entry: string;
   readonly manifest: AssetManifest;
   readonly read: (hash: string) => Uint8Array | null;
+  /** Control values the page opens with. */
+  readonly saved?: SavedControls;
 }
 export interface PageToCheck extends PageSource {
   /** CSS pixels: the item's size, so the poster matches the frame it covers. */
@@ -51,13 +55,22 @@ export type PdfResult = { readonly status: "printed"; readonly bytes: Uint8Array
 
 /** Only "not-loaded" refuses a save. A loaded check without a poster carries a "poster" warning. */
 export type Check =
-  | { readonly status: "loaded"; readonly poster: PosterImage | null; readonly warnings: readonly SnapshotWarning[] }
+  | { readonly status: "loaded"; readonly poster: PosterImage | null; readonly warnings: readonly SnapshotWarning[];
+      /** What the page declared for a person to try, and the saved values and state it no longer takes. */
+      readonly declared: Declared; readonly dropped: readonly string[] }
   | { readonly status: "not-loaded"; readonly reason: string; readonly warnings: readonly SnapshotWarning[] }
   | { readonly status: "unchecked"; readonly warnings: readonly SnapshotWarning[] };
+
+/** What one try of a design found. steps ends at the first that failed. */
+export type TryResult = { readonly status: "ran"; readonly errors: readonly string[] } & TryReport
+  | { readonly status: "unavailable"; readonly reason: string } | { readonly status: "failed"; readonly reason: string };
+export interface DesignToTry extends PageSource { readonly width: number; readonly height: number; readonly values?: ControlValues; readonly steps: readonly TryStep[] }
 
 export interface Validator {
   /** Never throws for page faults: those are a Check. Safe to call concurrently. */
   check(page: PageToCheck): Promise<Check>;
+  /** Opens a fresh copy, uses it as the steps say, and reports. Saves nothing. */
+  tryDesign(d: DesignToTry): Promise<TryResult>;
   /** A JPEG of a still image fit within edge×edge, decoded in the shared Chrome. null when Chrome is unavailable or the image will not decode. */
   thumbnail(bytes: Uint8Array, mediaType: string, size: { readonly width: number; readonly height: number }, edge: number): Promise<Uint8Array | null>;
   /** A still image as a PNG with every pixel and its transparency kept, upright as its orientation says. null when Chrome is
@@ -83,7 +96,7 @@ const GEN = "1";
 /** The canvas side of the bridge (runtime.ts onMessage): only the host window, from the frame origin, for this generation. */
 const EMBEDDER = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}iframe{display:block;border:0;width:100%;height:100%}</style></head>
 <body><iframe id="h" src="${FRAMES}/host?gen=${GEN}"></iframe><script>addEventListener("message",(e)=>{const d=e.data;
-if(e.origin!=="${FRAMES}"||e.source!==h.contentWindow||!d||d.gen!=="${GEN}")return;if(d.kind==="ready")window.__screensNotifyReady?.();});</script></body></html>`;
+if(e.origin!=="${FRAMES}"||e.source!==h.contentWindow||!d||d.gen!=="${GEN}")return;if(d.kind==="ready")window.__screensNotifyReady?.();else if(d.kind==="kit")window.__screensKit?.(d.m);});</script></body></html>`;
 
 /** Chrome's console text for a request the CSP refused (Chrome 156: "Connecting to 'URL' violates the following
  *  Content Security Policy directive"; a self-navigation reads "Framing 'URL' violates …"). */
@@ -131,7 +144,7 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
           const r = inlineBundle(page.entry, page.manifest, page.read);
           // An unresolved network reference is the same blocked request the page will make: one warning for both.
           for (const d of r.diagnostics) { const net = /^network reference left unresolved: (.*)$/.exec(d); warnings.add(net ? "network" : "bundle", net ? `blocked request to ${net[1]}` : d); }
-          child = r.html;
+          child = withSaved(r.html, page.saved);
         } catch (e) { return { status: "not-loaded", reason: `could not build the page: ${(e as Error).message}`, warnings: warnings.list() }; }
         const b = await browser();
         if (typeof b === "string") {
@@ -140,6 +153,39 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
         }
         return await checkOnce(b, pool, () => doomed, page, child, warnings, doom);
       } finally { release(); }
+    },
+    async tryDesign(d) {
+      const warnings = collector();
+      await slot();
+      let s: CheckSlot | null = null;
+      try {
+        let child: string;
+        try { child = withSaved(inlineBundle(d.entry, d.manifest, d.read).html, d.values ? mergeSaved(d.saved, d.values) : d.saved); }
+        catch (e) { return { status: "failed", reason: `could not build the page: ${(e as Error).message}` }; }
+        const b = await browser(); if (typeof b === "string") return { status: "unavailable", reason: `Chrome is not available (${b})` };
+        const w = clamp(d.width), h = clamp(d.height);
+        // Motion runs here as it does for a person, so the context is not one of the check's.
+        s = await openSlot(b, true);
+        const slotNow = s, p = s.page, active: ActiveCheck = { child, warnings, crashed: false, declared: NOTHING_DECLARED, onReady: null };
+        const ready = new Promise<void>((r) => { active.onReady = r; });
+        s.active = active;
+        await p.setViewportSize({ width: w, height: h });
+        const loaded = await within(LOAD_TIMEOUT_MS, p.goto(`${CANVAS}/`, { waitUntil: "commit", timeout: LOAD_TIMEOUT_MS }).then(() => ready).then(() => true).catch(() => false));
+        const frame = p.frames().find((f) => f.parentFrame()?.parentFrame() === p.mainFrame());
+        if (!loaded || active.crashed || !frame) return { status: "failed", reason: active.crashed ? "the page crashed while loading" : `the page did not finish loading within ${LOAD_TIMEOUT_MS / 1000} s` };
+        for (const [path, v] of Object.entries(d.values ?? {})) { const bad = pathValueError(active.declared, path, v); if (bad) return { status: "failed", reason: bad }; }
+        const post = (kind: string, m: Record<string, unknown>) => p.evaluate(({ to, message }) => (document.getElementById("h") as HTMLIFrameElement).contentWindow!.postMessage(message, to), { to: FRAMES, message: { kind, gen: GEN, ...m } });
+        const tell = (m: Record<string, unknown>) => post("kit", { m });
+        // The design is in a person's hands from here: it has all input, and an opening timeline plays.
+        await post("interact", { on: true }); await tell({ k: "enter" }); await p.waitForTimeout(50);
+        const report = async () => { const got = new Promise<{ values: ControlValues; state: string | null }>((r) => { slotNow.onReport = r; }); await tell({ k: "report" }); return (await within(1000, got)) || null; };
+        const r = await runSteps({ page: p, cdp: s.cdp, frame, declared: active.declared, width: w, height: h, tell, report }, d.steps);
+        return { status: "ran", ...r, errors: warnings.list().map((x) => `${x.code}: ${x.message}`) };
+      } catch (e) { return { status: "failed", reason: (e as Error).message.split("\n")[0]! }; }
+      finally {
+        if (s && !(await within(CLOSE_TIMEOUT_MS, s.ctx.close().then(() => true).catch(() => true)))) await doom();
+        release();
+      }
     },
     async thumbnail(bytes, mediaType, size, edge) {
       await slot();
@@ -210,7 +256,7 @@ export function createValidator(o: { readonly browser?: string; readonly refuseL
       try {
         const children: string[] = [];
         for (const [i, p] of d.pages.entries()) {
-          try { children.push(inlineBundle(p.entry, p.manifest, p.read).html); }
+          try { children.push(withSaved(inlineBundle(p.entry, p.manifest, p.read).html, p.saved)); }
           catch (e) { return { status: "failed", page: i, reason: `could not be built (${(e as Error).message})` }; }
         }
         const b = await browser(); if (typeof b === "string") return { status: "failed", page: null, reason: "Chrome is not available" };
@@ -246,6 +292,7 @@ interface ActiveCheck {
   readonly child: string;
   readonly warnings: Warnings;
   crashed: boolean;
+  declared: Declared;
   onReady: (() => void) | null;
 }
 
@@ -254,15 +301,17 @@ interface CheckSlot {
   readonly page: Page;
   readonly cdp: CDPSession;
   active: ActiveCheck | null;
+  /** Waits for the control values a try asked the page for. */
+  onReport: ((r: { values: ControlValues; state: string | null }) => void) | null;
   w: number;
   h: number;
 }
 
-async function openSlot(b: Browser): Promise<CheckSlot> {
-  const ctx = await b.newContext({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, serviceWorkers: "block", acceptDownloads: false, reducedMotion: "reduce" });
+async function openSlot(b: Browser, motion = false): Promise<CheckSlot> {
+  const ctx = await b.newContext({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, serviceWorkers: "block", acceptDownloads: false, reducedMotion: motion ? "no-preference" : "reduce" });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
-  const slot: CheckSlot = { ctx, page, cdp, active: null, w: 1024, h: 768 };
+  const slot: CheckSlot = { ctx, page, cdp, active: null, onReport: null, w: 1024, h: 768 };
   await ctx.route("**/*", (r) => {
     const a = slot.active;
     if (!a) return r.fulfill({ status: 204 });
@@ -278,6 +327,12 @@ async function openSlot(b: Browser): Promise<CheckSlot> {
   page.on("pageerror", (e) => { slot.active?.warnings.add("script-error", e.message); });
   page.on("console", (m) => { if (m.type() !== "error") return; const hit = CSP_REFUSAL.exec(m.text()); if (hit) slot.active?.warnings.add("network", `blocked request to ${hit[1]}`); });
   await page.exposeFunction("__screensNotifyReady", wake);
+  await page.exposeFunction("__screensKit", (m: { k?: unknown; name?: unknown; message?: unknown; values?: ControlValues; state?: string | null }) => {
+    const a = slot.active; if (!a) return;
+    if (m?.k === "declare") a.declared = declare(a.declared, m);
+    else if (m?.k === "report") { slot.onReport?.({ values: m.values ?? {}, state: m.state ?? null }); slot.onReport = null; }
+    else if (m?.k === "misuse") a.warnings.add("prototype", `${String(m.name)}: ${String(m.message)}`);
+  });
   return slot;
 }
 
@@ -295,7 +350,7 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
     const p = slot.page;
     let resolveReady: (() => void) | null = null;
     const ready = new Promise<void>((resolve) => { resolveReady = resolve; });
-    const active: ActiveCheck = { child, warnings, crashed: false, onReady: resolveReady };
+    const active: ActiveCheck = { child, warnings, crashed: false, declared: NOTHING_DECLARED, onReady: resolveReady };
     slot.active = active;
     if (slot.w !== w || slot.h !== h) {
       await p.setViewportSize({ width: w, height: h });
@@ -318,6 +373,7 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
       await p.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))).catch(() => {});
     })());
 
+    const dropped = fitSaved(active.declared, page.saved).dropped;
     try {
       // A crop: the union of the asked pieces' boxes, padded a little and kept inside the viewport.
       const want = page.clip?.filter((id) => /^[a-z][a-z0-9-]{0,23}$/.test(id)) ?? [];
@@ -340,11 +396,11 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
       const bytes = Buffer.from(shot.data, "base64");
       reusable = !active.crashed;
       const size = clip ? { width: Math.round(clip.width * dsf), height: Math.round(clip.height * dsf) } : { width: Math.round(w * dsf), height: Math.round(h * dsf) };
-      return { status: "loaded", poster: { bytes, mediaType: page.still ? "image/png" : "image/jpeg", ...size, ...(clip ? { rect: { x: clip.x, y: clip.y, w: clip.width, h: clip.height } } : {}) }, warnings: warnings.list() };
+      return { status: "loaded", poster: { bytes, mediaType: page.still ? "image/png" : "image/jpeg", ...size, ...(clip ? { rect: { x: clip.x, y: clip.y, w: clip.width, h: clip.height } } : {}) }, warnings: warnings.list(), declared: active.declared, dropped };
     } catch {
       warnings.add("poster", "the page loaded but its poster could not be captured");
       reusable = !active.crashed;
-      return { status: "loaded", poster: null, warnings: warnings.list() };
+      return { status: "loaded", poster: null, warnings: warnings.list(), declared: active.declared, dropped };
     }
   } finally {
     if (slot) {

@@ -6,7 +6,7 @@ const GROUPS: readonly { readonly title: string; readonly rows: readonly (readon
   { title: "Designs", rows: [["Duplicate", "⌘D"], ["Copy", "⌘C"], ["Paste", "⌘V"], ["Copy as image", "⇧⌘C"], ["Rename", "↵"], ["Delete", "⌫"], ["Undo", "⌘Z"], ["Redo", "⇧⌘Z"]] },
   { title: "Select and arrange", rows: [["Select all", "⌘A"], ["Add or remove", "⇧ + click"], ["Next or previous", "⇥", "⇧⇥"], ["Move", "← ↑ ↓ →"], ["Move by 10", "⇧ + arrow"], ["Resize", "⌘ + arrow"], ["Bring forward or send back", "⌘]", "⌘["], ["To front or back", "]", "["]] },
   { title: "View", rows: [["Focus", "F"], ["Zoom in or out", "⌘+", "⌘−"], ["Zoom to 100%", "⌘0"], ["Fit all", "⇧1"], ["Zoom to selection", "⇧2"], ["Pan", "Space + drag", "⇧ + drag"]] },
-  { title: "Tools", rows: [["Move", "V"], ["Hand", "H"], ["Pencil", "P"], ["Comment", "C"], ["Keyboard shortcuts", "?"]] },
+  { title: "Tools", rows: [["Move", "V"], ["Interact", "I"], ["Hand", "H"], ["Pencil", "P"], ["Comment", "C"], ["Keyboard shortcuts", "?"]] },
 ];
 
 export function Shortcuts({ onClose }: { onClose: () => void }) {

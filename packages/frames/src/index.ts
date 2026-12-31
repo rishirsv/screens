@@ -10,10 +10,10 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type http from "node:http";
-import type { AssetManifest } from "@screens/core";
+import type { AssetManifest, SavedControls } from "@screens/core";
 
-export { HOST_CSP, inlineBundle, standalonePage, CHILD_BRIDGE, type InlineResult } from "./inline.ts";
-import { HOST_CSP, inlineBundle, type InlineResult } from "./inline.ts";
+export { HOST_CSP, inlineBundle, standalonePage, withSaved, CHILD_BRIDGE, type InlineResult } from "./inline.ts";
+import { HOST_CSP, inlineBundle, withSaved, type InlineResult } from "./inline.ts";
 
 /** The host page response the canvas loads. The frame server and the validator both serve exactly this. */
 export function hostResponse(child: string, canvasOrigin: string, gen: string): { readonly body: string; readonly headers: Readonly<Record<string, string>> } {
@@ -32,9 +32,13 @@ function hostPage(attr: string, canvasOrigin: string, gen: string): string {
 <iframe id="c" sandbox="allow-scripts" srcdoc="${attr}"></iframe>
 <script>(()=>{const c=document.getElementById("c"),gen=${JSON.stringify(gen)},to=${JSON.stringify(canvasOrigin)};
 const num=(v)=>typeof v==="number"&&isFinite(v)?v:0;const pid=(v)=>typeof v==="string"&&/^[a-z][a-z0-9-]{0,23}$/.test(v)?v:null;const str=(v,n)=>typeof v==="string"?v.slice(0,n):"";const opt=(v)=>typeof v==="number"&&isFinite(v)?v:null;
-addEventListener("message",(e)=>{if(e.source!==parent||e.origin!==to||!e.data||e.data.gen!==gen||!["highlight","edit","commit","focus","pause"].includes(e.data.kind))return;
+// Toolkit messages pass through as plain JSON within a size limit. The canvas checks every field.
+const kit=(m)=>{try{const t=JSON.stringify(m);return m&&typeof m==="object"&&typeof m.k==="string"&&t.length<=500000?JSON.parse(t):null}catch(_){return null}};
+addEventListener("message",(e)=>{if(e.source!==parent||e.origin!==to||!e.data||e.data.gen!==gen||!["highlight","edit","commit","focus","pause","interact","kit"].includes(e.data.kind))return;
 // Keyboard focus handed to this page belongs to the object inside it.
-if(e.data.kind==="focus"){c.focus();return}if(e.data.kind==="pause"){c.contentWindow.postMessage({kind:"pause",paused:e.data.paused===true},"*");return}c.contentWindow.postMessage({kind:e.data.kind,pid:pid(e.data.pid),pids:Array.isArray(e.data.pids)?e.data.pids.slice(0,50).map(pid).filter(Boolean):[],zoom:num(e.data.zoom)},"*");});
+if(e.data.kind==="focus"){c.focus();return}if(e.data.kind==="pause"){c.contentWindow.postMessage({kind:"pause",paused:e.data.paused===true},"*");return}
+if(e.data.kind==="interact"){c.contentWindow.postMessage({kind:"interact",on:e.data.on===true},"*");return}if(e.data.kind==="kit"){const m=kit(e.data.m);if(m)c.contentWindow.postMessage({kind:"kit",m},"*");return}
+c.contentWindow.postMessage({kind:e.data.kind,pid:pid(e.data.pid),pids:Array.isArray(e.data.pids)?e.data.pids.slice(0,50).map(pid).filter(Boolean):[],zoom:num(e.data.zoom)},"*");});
 addEventListener("message",(e)=>{if(e.source!==c.contentWindow||e.origin!=="null"||!e.data||typeof e.data!=="object"||Array.isArray(e.data))return;const d=e.data;
 // Children have no routing authority. The host supplies identity and generation.
 if("itemId" in d||"gen" in d)return;
@@ -52,6 +56,7 @@ else if(d.kind==="move")parent.postMessage({kind:"move",gen,items:Array.isArray(
 else if(d.kind==="zoom")parent.postMessage({kind:"zoom",gen,x:num(d.x),y:num(d.y),dy:num(d.dy),pinch:d.pinch===true},to);
 else if(d.kind==="pan")parent.postMessage({kind:"pan",gen,dx:num(d.dx),dy:num(d.dy)},to);
 else if(d.kind==="shift"||d.kind==="space")parent.postMessage({kind:d.kind,gen,down:d.down===true},to);
+else if(d.kind==="kit"){const m=kit(d.m);if(m)parent.postMessage({kind:"kit",gen,m},to)}
 else if(d.kind==="tool")parent.postMessage({kind:"tool",gen,key:str(d.key,1)},to);
 else if(d.kind==="escape")parent.postMessage({kind:"escape",gen},to);});})();</script></body></html>`;
 }
@@ -73,7 +78,7 @@ parent.postMessage({kind:"draft-ready"},${to});})();</script></body></html>`;
   return { body, headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": HOST_CSP(canvasOrigin), "cache-control": "no-store" } };
 }
 
-export interface FrameSource { readonly entry: string; readonly manifest: AssetManifest }
+export interface FrameSource { readonly entry: string; readonly manifest: AssetManifest; readonly saved?: SavedControls }
 export interface FrameServerOptions {
   readonly canvasOrigin: () => string;
   readonly secret: Buffer;
@@ -111,9 +116,10 @@ export function createFrameHandler(o: FrameServerOptions): http.RequestListener 
     const want = frameCapability(o.secret, screenId);
     const got = Buffer.from(cap), expected = Buffer.from(want);
     if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) { res.statusCode = 403; res.end(); return; }
+    // Saved values belong to the object, not to its content, so the cached page leaves them out.
+    const src = o.resolve(screenId, itemId, contentVersion);
     let attr = cache.get(contentVersion);
     if (!attr) {
-      const src = o.resolve(screenId, itemId, contentVersion);
       if (!src) { res.statusCode = 404; res.end(); return; }
       let r: InlineResult;
       try { r = inlineBundle(src.entry, src.manifest, o.read); }
@@ -125,7 +131,7 @@ export function createFrameHandler(o: FrameServerOptions): http.RequestListener 
         while (cached > CACHE_CHARS) { const [k, v] = cache.entries().next().value!; cache.delete(k); cached -= v.length; }
       }
     }
-    const r = hostResponseFromAttr(attr, o.canvasOrigin(), url.searchParams.get("gen") ?? "");
+    const r = hostResponseFromAttr(withSaved(attr, src?.saved, escapeAttr), o.canvasOrigin(), url.searchParams.get("gen") ?? "");
     for (const [k, v] of Object.entries(r.headers)) res.setHeader(k, v);
     res.end(r.body);
   };

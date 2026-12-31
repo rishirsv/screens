@@ -237,7 +237,7 @@ button {
   }
 }
 
-.segmented button[aria-selected="true"] {
+.segmented button:is([aria-selected="true"], [aria-pressed="true"]) {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-control);

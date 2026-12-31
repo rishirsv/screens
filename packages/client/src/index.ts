@@ -1,13 +1,13 @@
 // Domain client for the local service. Used by the canvas (browser), the MCP adapter and the CLI (Node).
 // Owns the committed document, the pending-operation ledger and operation outcomes for one Screen.
 
-import { applyChanges, type ExportFormat, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type Operation, type OperationError, type PasteTarget, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
-import { CHUNK_BYTES, PROTOCOL_VERSION, archiveFiles, contentVersionOf, encodeArchive, encodeChunk, isArchive, splitArchive, type ClientMessage, type ExportAnswer, type Fault, type ImportOutcome, type LibraryOpenResult, type MediaSearchResult, type OpenResult, type OtherParticipant, type Outcome, type Participant, type PosterAnswer, type MontageAnswer, type PresencePatch, type ScreenSummary, type ServerMessage, type ServiceInspection, type SnapshotCheck, type ViewCommand, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
+import { applyChanges, type ControlValues, type ExportFormat, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type Operation, type OperationError, type PasteTarget, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
+import { CHUNK_BYTES, PROTOCOL_VERSION, archiveFiles, contentVersionOf, encodeArchive, encodeChunk, isArchive, splitArchive, type ClientMessage, type ExportAnswer, type Fault, type ImportOutcome, type LibraryOpenResult, type MediaSearchResult, type OpenResult, type OtherParticipant, type Outcome, type Participant, type PosterAnswer, type MontageAnswer, type PresencePatch, type ScreenSummary, type ServerMessage, type ServiceInspection, type SnapshotCheck, type TryAnswer, type ViewCommand, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
 import { openingRequest } from "./diagnostics.ts";
 
 export { observeOpeningRequests, openingRequest, setOpeningTraceSink, submitOpeningTrace, type RequestObservation } from "./diagnostics.ts";
 
-export type { ExportAnswer, Outcome, Participant, PresencePatch, OtherParticipant, PosterAnswer, MontageAnswer, ImportOutcome, ScreenSummary, ViewCommand, ViewCommandOutcome, ViewContext, Fault, ServiceInspection, SnapshotCheck, MediaSearchResult };
+export type { TryAnswer, ExportAnswer, Outcome, Participant, PresencePatch, OtherParticipant, PosterAnswer, MontageAnswer, ImportOutcome, ScreenSummary, ViewCommand, ViewCommandOutcome, ViewContext, Fault, ServiceInspection, SnapshotCheck, MediaSearchResult };
 export { contentVersionOf, isArchive };
 export { DRAFT_MAX_CHARS, PRESENCE_IDLE_MS, PRESENCE_INCOMING_MS, PRESENCE_STATUS_MS } from "@screens/protocol";
 /** Broadcasts a connection receives for the Screens it has open. */
@@ -119,6 +119,8 @@ export interface Service {
   readonly downloads: "page" | "host" | "none";
   /** Host views only. False when the person or the host declined. */
   saveExport(file: ExportAnswer): Promise<boolean>;
+  controls(screenId: ScreenId, itemId: string): Promise<{ readonly controls: string }>;
+  tryObject(screenId: ScreenId, itemId: string, steps: readonly unknown[], values?: ControlValues): Promise<TryAnswer>;
   montage(screenId: ScreenId, o?: { readonly rect?: Rect; readonly maxSize?: number; readonly labels?: boolean }): Promise<MontageAnswer>;
   readContext(screenId: ScreenId, lane?: string, app?: boolean): Promise<{ view: (ViewContext & { sessionId: string }) | null; open: boolean; others: readonly OtherParticipant[] }>;
   /** The Screens open in canvases, most recently active first. */
@@ -341,6 +343,8 @@ export function connectService(transport: ServiceTransport): Service {
     buildExport: (screenId, format, itemIds) => request<ExportAnswer>({ t: "export", screenId, format, ...(itemIds ? { itemIds } : {}) }),
     get downloads() { return transport.kind === "websocket" ? "page" : transport.saveFile ? "host" : "none"; },
     saveExport: async (file) => transport.saveFile ? transport.saveFile(file.name, await request<string>({ t: "readExport", id: file.id })) : false,
+    controls: (screenId, itemId) => request<{ readonly controls: string }>({ t: "controls", screenId, itemId }),
+    tryObject: (screenId, itemId, steps, values) => request<TryAnswer>({ t: "try", screenId, itemId, steps, ...(values ? { values } : {}) }),
     montage: (screenId, o = {}) => request<MontageAnswer>({ t: "montage", screenId, ...o }),
     poster: (screenId, itemId, pieces, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, size, ...(pieces?.length ? { pieces } : {}), ...(contentVersion ? { contentVersion } : {}) }),
     readContext: (screenId, lane, app) => request({ t: "readContext", screenId, ...(lane ? { lane } : {}), ...(app !== undefined ? { app } : {}) }),

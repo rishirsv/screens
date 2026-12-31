@@ -1,5 +1,7 @@
 // Shared by the frame server and MCP App canvas. No Node APIs or network access.
-import { HIDDEN_RULE, type AssetManifest } from "@screens/core";
+import { HIDDEN_RULE, checkClassOf, type AssetManifest, type SavedControls } from "@screens/core";
+import { kitScript } from "./kit.ts";
+export { withSaved } from "./kit.ts";
 const normalize = (from: string, ref: string): string => {
   const parts: string[] = [];
   for (const part of (from.slice(0, from.lastIndexOf("/") + 1) + ref).split("/")) {
@@ -28,24 +30,28 @@ const srcset = (value: string): (readonly [string, string])[] =>
 const JS = /\.(m?js)$/i;
 const CSS = /\.css$/i;
 
-/** Pure given `read`. Unresolvable references become diagnostics, never network URLs. */
+/** Pure given `read`. Unresolvable references become diagnostics, never network URLs. A page that can run code gets the
+ *  prototype toolkit after the bridge; withSaved gives it the values saved for it. */
 export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
   const b = build(entry, manifest, read);
-  const head = `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script><script>${CHILD_BRIDGE}</script>${HIDDEN_RULE}`;
+  const head = `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script><script>${CHILD_BRIDGE}</script>${b.runs ? kitScript() : ""}${HIDDEN_RULE}`;
   // Not <header>: a page may leave out <head> and still have one of those.
   const tag = /<head(?:\s[^>]*)?>/i;
   return result(tag.test(b.html) ? b.html.replace(tag, (h) => h + head) : head + b.html, b.diagnostics);
 }
 
-/** The bundle as one file a person can open or send: no canvas bridge, and the canvas's rules carried in the file itself.
+/** The bundle as one file a person can open or send: no canvas bridge, and the canvas's rules and saved values carried in the file itself.
  *  The design sits in a sandboxed frame, as it does on the canvas: the sandbox stops forms and opening other pages, which a
  *  policy cannot, and the frame inherits the outer page's policy, so it cannot load or move to a network URL either.
  *  A browser reads the charset from the first 1024 bytes. srcdoc is in standards mode without a doctype. */
-export function standalonePage(title: string, entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
+export function standalonePage(title: string, entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null, saved?: SavedControls): InlineResult {
   const b = build(entry, manifest, read);
   const imports = Object.keys(b.imports).length ? `<script type="importmap">${JSON.stringify({ imports: b.imports })}</script>` : "";
+  // On the canvas every live page has the toolkit, for replay and slow motion. A file needs it only for a design written with it.
+  const names = (hash: string) => { const body = read(hash); return !!body && /\bscreens\b/.test(new TextDecoder().decode(body)); };
+  const usesKit = b.runs && Object.values(manifest).some((a) => /^text\/|javascript|json/.test(a.mediaType) && names(a.hash));
   // Single quotes keep the design's own markup readable in the file.
-  const srcdoc = `${imports}${HIDDEN_RULE}\n${b.html}`.replace(/&/g, "&amp;").replace(/'/g, "&#39;");
+  const srcdoc = `${imports}${usesKit ? kitScript({ saved, live: true }) : ""}${HIDDEN_RULE}\n${b.html}`.replace(/&/g, "&amp;").replace(/'/g, "&#39;");
   return result(`<!doctype html>
 <html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</title><style>html,body{margin:0;height:100%;overflow:hidden}iframe{display:block;border:0;width:100%;height:100%}</style></head>
@@ -55,7 +61,7 @@ export function standalonePage(title: string, entry: string, manifest: AssetMani
 
 const result = (html: string, diagnostics: readonly string[]): InlineResult => ({ html, diagnostics, bytes: new TextEncoder().encode(html).length });
 
-function build(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): { readonly html: string; readonly imports: Readonly<Record<string, string>>; readonly diagnostics: readonly string[] } {
+function build(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): { readonly html: string; readonly imports: Readonly<Record<string, string>>; readonly diagnostics: readonly string[]; readonly runs: boolean } {
   const diagnostics: string[] = [];
   const text = (p: string) => { const b = read(manifest[p]!.hash); if (!b) throw new Error(`missing content for ${p}`); return new TextDecoder().decode(b); };
   const resolve = (from: string, ref: string): string | null => {
@@ -97,6 +103,7 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
     });
 
   let html = text(entry);
+  const runs = checkClassOf(html, manifest) === "load";
   // Inline module scripts and styles first, so their bodies get rewritten too.
   html = html.replace(/<style([^>]*)>([\s\S]*?)<\/style>/gi, (_m, attrs: string, css: string) => `<style${attrs}>${rewriteCss(entry, css)}</style>`);
   html = html.replace(/<script([^>]*\btype=["']module["'][^>]*)>([\s\S]*?)<\/script>/gi, (m, attrs: string, js: string) =>
@@ -115,13 +122,14 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
 
   const imports: Record<string, string> = {};
   for (const p of Object.keys(manifest)) if (JS.test(p)) { const u = dataUrl(p); if (u) imports[`screens:/${p}`] = u; }
-  return { html, imports, diagnostics };
+  return { html, imports, diagnostics, runs };
 }
 
 /** Runs inside the opaque child before any snapshot script. Posts only allowlisted shapes.
  *  The canvas drives piece editing: it says which pieces are selected, and may start or end a text edit on one. Selected
  *  pieces move by drag or arrow keys and one resizes by its handles; a drag from a group or the background draws a marquee.
- *  A piece in the page's flow moves by a relative offset, so the layout around it holds. The page only reports what happened. */
+ *  A piece in the page's flow moves by a relative offset, so the layout around it holds. The page only reports what happened.
+ *  With the Interact pointer (play) the page has all input to itself: nothing here selects, edits, pans or zooms. */
 export const CHILD_BRIDGE = `(()=>{const p=(m)=>parent.postMessage(m,"*");
 const rawRaf=requestAnimationFrame.bind(window);
 // A callback already due when the pause lands waits for the resume too. A resume may schedule one twice; the first run removes it.
@@ -136,7 +144,7 @@ const free=(el)=>/absolute|fixed/.test(getComputedStyle(el).position),px=(v,d)=>
 const fixed=(el)=>/^(TD|TH|TR|TBODY|THEAD|TFOOT)$/.test(el.tagName);
 const TOP="position:fixed;z-index:2147483647;pointer-events:none;display:none;",OUT=TOP+"box-sizing:border-box;border:0 solid #2a74f5;border-radius:2px";
 const mk=(css,into)=>{const d=document.createElement("div");d.setAttribute("aria-hidden","true");d.style.cssText=css;(into||document.documentElement).appendChild(d);return d};
-let zoom=1,sel=[],boxes=[],grips=null,mq=null,ed=null,was="",ring="",press=null,queued=false,nudged=null,nudgeTimer=0;
+let zoom=1,sel=[],boxes=[],grips=null,mq=null,ed=null,was="",ring="",press=null,play=false,queued=false,nudged=null,nudgeTimer=0;
 // The outline and handles keep their size on screen: k is page pixels per screen pixel at the canvas zoom.
 const box=()=>{const k=1/zoom,o=1.5*k;sel.forEach((pid,i)=>{const b=boxes[i]||(boxes[i]=mk(OUT)),el=at(pid),r=el&&el.getBoundingClientRect();if(!r||!r.width){b.style.display="none";return}
 Object.assign(b.style,{display:"block",borderWidth:o+"px",left:r.left-o+"px",top:r.top-o+"px",width:r.width+2*o+"px",height:r.height+2*o+"px"})});
@@ -160,8 +168,8 @@ const finish=(keep)=>{const el=ed;if(!el)return;ed=null;el.removeEventListener("
 const text=el.textContent||"";if(!keep)el.textContent=was;p({kind:"text",pid:pidOf(el),text:keep&&text!==was?text.slice(0,20000):null});box();if(sel.length)send()};
 const blur=()=>finish(true);
 addEventListener("pointerdown",(e)=>{const t=piece(e.target),grip=e.target&&e.target.dataset?e.target.dataset.grip:null;
-if(!grip)p({kind:"pointer",x:e.clientX,y:e.clientY,pid:t?pidOf(t):null,shift:e.shiftKey});
-if(ed||e.button!==0)return;const at0={x:e.clientX,y:e.clientY,on:false};
+if(!grip)p({kind:"pointer",x:e.clientX,y:e.clientY,pid:t&&!play?pidOf(t):null,shift:e.shiftKey});
+if(play||ed||e.button!==0)return;const at0={x:e.clientX,y:e.clientY,on:false};
 if(grip){press={...at0,mode:"size",dir:grip,list:starts()};e.preventDefault()}
 // Groups and the background draw a marquee. Text selects words; other pieces move once selected.
 else if(!t||t.querySelector("[data-pid]"))press={...at0,mode:"marquee"};
@@ -187,10 +195,11 @@ mq.style.display="none";const x0=Math.min(d.x,e.clientX),y0=Math.min(d.y,e.clien
 const inside=[...document.querySelectorAll("[data-pid]")].filter((el)=>{const r=el.getBoundingClientRect();return r.width>0&&r.left>=x0&&r.right<=x1&&r.top>=y0&&r.bottom<=y1});
 p({kind:"select",pids:inside.filter((el)=>!inside.some((o)=>o!==el&&o.contains(el))).slice(0,50).map(pidOf)})};
 addEventListener("pointerup",drop,true);addEventListener("pointercancel",drop,true);
-addEventListener("dblclick",(e)=>{const t=piece(e.target);if(t&&!ed)p({kind:"dbl",pid:pidOf(t)})},true);
+addEventListener("dblclick",(e)=>{const t=piece(e.target);if(t&&!ed&&!play)p({kind:"dbl",pid:pidOf(t)})},true);
 addEventListener("message",(e)=>{const d=e.data;if(e.source!==parent||!d)return;
 if(d.kind==="pause"){const next=d.paused===true;if(next===paused)return;paused=next;if(!paused)for(const run of frames.values())rawRaf(run);return}
 const pid=typeof d.pid==="string"&&PID.test(d.pid)?d.pid:null;
+if(d.kind==="interact"){play=d.on===true;if(play){finish(true);press=null;sel=[];box()}return}
 if(d.kind==="commit"){finish(true);return}
 if(d.kind==="edit"){const el=at(pid);if(!el||ed)return;ed=el;was=el.textContent||"";ring=el.style.outline;el.style.outline="none";
 try{el.contentEditable="plaintext-only"}catch(_){el.contentEditable="true"}el.focus();
@@ -204,12 +213,14 @@ const fromBody=body&&getComputedStyle(body).display!=="none"&&rs.overflowX==="vi
 for(let n=el instanceof Element?el:root;n;n=n.parentElement){const top=n===scroller;if(!top&&(n===root||(n===body&&fromBody)))continue;const cs=top?vs:getComputedStyle(n);
 const sy=top?!/hidden|clip/.test(cs.overflowY):/auto|scroll|overlay/.test(cs.overflowY),sx=top?!/hidden|clip/.test(cs.overflowX):/auto|scroll|overlay/.test(cs.overflowX);
 if(sy&&dy&&(dy>0?n.scrollTop+n.clientHeight<n.scrollHeight-1:n.scrollTop>0))return true;if(sx&&dx&&(dx>0?n.scrollLeft+n.clientWidth<n.scrollWidth-1:n.scrollLeft>0))return true}return false};
-addEventListener("wheel",(e)=>{if(e.ctrlKey||e.metaKey){e.preventDefault();p({kind:"zoom",x:e.clientX,y:e.clientY,dy:e.deltaY,pinch:e.ctrlKey&&!e.metaKey});return}
+addEventListener("wheel",(e)=>{if(play)return;if(e.ctrlKey||e.metaKey){e.preventDefault();p({kind:"zoom",x:e.clientX,y:e.clientY,dy:e.deltaY,pinch:e.ctrlKey&&!e.metaKey});return}
 const k=e.deltaMode===1?16:e.deltaMode===2?innerHeight:1,dx=e.deltaX*k,dy=e.deltaY*k;if(room(e.target,dx,dy))return;e.preventDefault();p({kind:"pan",dx,dy})},{passive:false,capture:true});
+// A pinch the page leaves alone must not zoom the browser.
+addEventListener("wheel",(e)=>{if(play&&(e.ctrlKey||e.metaKey))e.preventDefault()},{passive:false});
 const field=(t)=>t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 addEventListener("keydown",(e)=>{if(ed){e.stopPropagation();if(e.key==="Escape"){e.preventDefault();finish(false)}else if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();finish(true)}return}
 // A form control or the page's own editable text keeps its keys: arrows move its caret and undo is its own.
-if(field(e.target)){if(e.key==="Escape")p({kind:"escape"});return}
+if(play||field(e.target)){if(e.key==="Escape")p({kind:"escape"});return}
 // Shift held over the canvas pans it. The canvas cannot see keys pressed in here, so the page reports Shift.
 if(e.key==="Shift"&&!e.repeat){p({kind:"shift",down:true});return}
 // Arrow keys nudge the selection, ten pixels with Shift. A run of presses is reported once it pauses, as one move.
@@ -222,14 +233,14 @@ if((e.metaKey||e.ctrlKey)&&!e.altKey&&e.key.toLowerCase()==="z"){e.preventDefaul
 if((e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==="d"){e.preventDefault();if(!e.repeat)p({kind:"duplicate"});return}
 if(e.key==="Escape")p({kind:"escape"})},true);
 // A right-click opens the canvas menu, unless the page has its own, or the browser's is needed for selected or editable text.
-const own=(t)=>ed||field(t)||!getSelection().isCollapsed;
+const own=(t)=>play||ed||field(t)||!getSelection().isCollapsed;
 addEventListener("contextmenu",(e)=>{if(e.defaultPrevented||own(e.target))return;e.preventDefault();p({kind:"menu",x:e.clientX,y:e.clientY})});
 // Mod+C with no text selected copies the design. The canvas owns that clipboard entry.
 addEventListener("copy",(e)=>{if(e.defaultPrevented||own(e.target))return;p({kind:"copy"})});
 // Space and the tool keys, unless the page used the key itself. A page that scrolls keeps Space for scrolling, as it keeps the wheel.
-const canvasKeys=(e)=>{const t=e.target;if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||ed||field(t))return;
+const canvasKeys=(e)=>{const t=e.target;if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||play||ed||field(t))return;
 if(e.key===" "){if((t===document.body||t===document.documentElement)&&!room(t,0,1)&&!room(t,0,-1)){e.preventDefault();if(!e.repeat)p({kind:"space",down:true})}return}
-if(!e.repeat&&/^[vhcp]$/i.test(e.key))p({kind:"tool",key:e.key.toLowerCase()})};
+if(!e.repeat&&/^[vhicp]$/i.test(e.key))p({kind:"tool",key:e.key.toLowerCase()})};
 // Added again on each press, so it runs after every listener the page put on the window.
 addEventListener("keydown",()=>{removeEventListener("keydown",canvasKeys);addEventListener("keydown",canvasKeys)},true);
-addEventListener("keyup",(e)=>{if(e.key==="Shift")p({kind:"shift",down:false});else if(e.key===" ")p({kind:"space",down:false})},true);})();`;
+addEventListener("keyup",(e)=>{if(play)return;if(e.key==="Shift")p({kind:"shift",down:false});else if(e.key===" ")p({kind:"space",down:false})},true);})();`;

@@ -9,3 +9,4 @@ export * from "./pieces.ts";
 export * from "./pages.ts";
 export * from "./montage.ts";
 export * from "./exports.ts";
+export * from "./controls.ts";

@@ -1,11 +1,11 @@
 ---
 name: explore-directions
-description: Explore, compare, or propose several distinct visual directions for a design on Screens.
+description: Explore, compare, or propose several distinct visual directions for a design on Screens, as separate designs side by side. Not for exploring one design's data, states, toggles or motion.
 ---
 
 # Explore directions
 
-Load `get_guide` for how the tools work. Ground the exploration in the same subject, audience, task, content and intended viewport. Inspect the Screen's existing identity and preserve it unless a new style is requested.
+Load `get_guide` for how the tools work. If the options differ only in values, states or toggles of one design, such as timing, springs, sizes or missing data, use the prototype skill instead: one working object, compared in its Interact panel. Ground the exploration in the same subject, audience, task, content and intended viewport. Inspect the Screen's existing identity and preserve it unless a new style is requested.
 
 If the person is exploring alternatives to existing work, keep the original Screen intact. Use `list_screens` with its `parentScreenId` to find a relevant exploration or `create_screen` with `parentScreenId` and optionally `itemIds` to start with copies. Open that exploration and use the new IDs from `copied`. If already in an exploration, or the person requested comparisons on the current Screen, work there.
 

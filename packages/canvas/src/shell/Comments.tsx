@@ -1,7 +1,7 @@
 // Native Screens annotations. Pins share the canvas camera; conversations are screen-space chrome.
 // All writes dispatch through the engine and service. Unsent text belongs to the view, not a mounted textarea.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { threadArea, threadPoint, type Author, type Rect } from "@screens/core";
+import { threadArea, threadPoint, type Author, type Rect, type SavedControls } from "@screens/core";
 import { isUnsaved, panelThreads, presentThread, renderDocOf, type BaseDoc, type Command, type DisplayThread, type ViewState } from "../engine/index.ts";
 import type { CanvasRuntime } from "./runtime.ts";
 import { copyText } from "./CopyPrompt.tsx";
@@ -193,6 +193,8 @@ function ThreadDetail({ rt, t, view, target, readOnly = false }: { rt: CanvasRun
         {view.comment.editingCommentId === c.id && !readOnly
           ? <Composer key={`edit:${c.id}`} rt={rt} label="Edit comment" draftKey={`edit:${c.id}`} disabled={!saved || c.sync !== "committed"} edit />
           : <div className="comment-body">{c.text}</div>}
+        {c.view && !readOnly && t.anchor.kind === "item" && <button className="button small screens-comment-show" title={shows(rt, t.anchor.itemId, c.view.contentVersion) ? undefined : "The design changed since. Settings it no longer has are skipped."}
+          onClick={() => showView(rt, t.anchor.kind === "item" ? t.anchor.itemId : "", c.view!)}><Icon name="interact" />Show these settings</button>}
       </div>)}
     </div>
     {!readOnly && !view.comment.editingCommentId && <Composer key={`reply:${t.id}`} rt={rt} label="Reply" draftKey={`reply:${t.id}`} disabled={!saved} onSubmit={() => { followReplies.current = true; }} />}
@@ -202,7 +204,9 @@ function ThreadDetail({ rt, t, view, target, readOnly = false }: { rt: CanvasRun
 function Composer({ rt, label, draftKey, disabled, edit = false, onSubmit }: { rt: CanvasRuntime; label: string; draftKey: string; disabled: boolean; edit?: boolean; onSubmit?: () => void }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const cached = rt.commentDrafts.get(draftKey);
-  const [blank, setBlank] = useState(!cached?.text.trim());
+  const [blank, setBlank] = useState(!cached?.text.trim()), [include, setInclude] = useState(true);
+  // A new comment on a design with controls can carry what the person sees: its values and state.
+  const anchor = label === "New comment" ? rt.view.comment.draft?.anchor : null, seen = anchor?.kind === "item" ? rt.interact.viewOf(anchor.itemId) : null;
   const resize = () => { const el = ref.current; if (el) { el.style.height = ""; el.style.height = `${Math.min(192, el.scrollHeight)}px`; } };
   useEffect(() => {
     if (disabled) return;
@@ -222,7 +226,7 @@ function Composer({ rt, label, draftKey, disabled, edit = false, onSubmit }: { r
     if (!el?.value.trim() || disabled) return;
     if (edit && el.value.trim() === value?.expectedText) { cancel(); return; }
     onSubmit?.();
-    rt.dispatch({ type: "comment-submit", text: el.value, ...(edit ? { expectedText: value?.expectedText } : {}) });
+    rt.dispatch({ type: "comment-submit", text: el.value, ...(edit ? { expectedText: value?.expectedText } : {}), ...(include && seen ? { view: seen } : {}) });
     // The pending ledger now owns submitted text, including failed saves and Retry.
     rt.commentDrafts.delete(draftKey);
     if (!edit) { el.value = ""; el.style.height = ""; setBlank(true); }
@@ -242,11 +246,22 @@ function Composer({ rt, label, draftKey, disabled, edit = false, onSubmit }: { r
         if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
         else if (e.key === "Escape") { e.preventDefault(); cancel(); }
       }} />
+    {seen && <label className="screens-check screens-comment-include"><input type="checkbox" checked={include} onChange={(e) => setInclude(e.currentTarget.checked)} />Include this view and its settings</label>}
     <div className="screens-comment-editor-actions">
       <button className="button small" onClick={cancel}>Cancel</button>
       <button className="button small primary" aria-label={edit ? "Save comment" : "Send"} disabled={blank || disabled} onClick={send}>{edit ? "Save" : label === "New comment" ? "Comment" : "Reply"}</button>
     </div>
   </div>;
+}
+
+const shows = (rt: CanvasRuntime, id: string, version: string) => { const it = rt.client.get().committed?.items[id]; return it?.kind === "html-snapshot" && it.contentVersion === version; };
+/** Opens the design as it was when the comment was written, with Interact, so the person can go on from there. */
+function showView(rt: CanvasRuntime, itemId: string, view: SavedControls) {
+  dispatch(rt, { kind: "open-thread", threadId: null });
+  if (rt.view.comment.panelOpen) dispatch(rt, { kind: "comments-panel", open: false });
+  if (rt.view.focus.mode !== "focused" || rt.view.focus.itemId !== itemId) dispatch(rt, { kind: "focus", itemId });
+  dispatch(rt, { kind: "select-tool", tool: "interact" });
+  rt.interact.show(itemId, view);
 }
 
 /** Hands every open comment to the agent: posts the request in the chat that embeds this view, or copies it to paste.

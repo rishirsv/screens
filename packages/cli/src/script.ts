@@ -229,7 +229,7 @@ export const VERBS: Readonly<Record<string, Verb>> = {
     zoom: c.flags.has("cmd") ? "cmd" : c.flags.has("pinch") ? "pinch" : null }) },
   key: { group: "person", summary: "key COMBO …   (Mod+z, Shift+1, Escape, Backspace, v, Space-down, Space-up)", parse: (c) => person(c, { verb: "key", combos: c.words.length ? c.words : usage("key needs a combo") }) },
   type: { group: "person", summary: "type TEXT", parse: (c) => person(c, { verb: "type", text: c.words.join(" ") }) },
-  tool: { group: "person", summary: "tool move|hand|pencil|comment", parse: (c) => person(c, { verb: "tool", tool: one(c.words[0], ["move", "hand", "pencil", "comment"], "tool") }) },
+  tool: { group: "person", summary: "tool move|interact|hand|pencil|comment", parse: (c) => person(c, { verb: "tool", tool: one(c.words[0], ["move", "interact", "hand", "pencil", "comment"], "tool") }) },
   pencil: { group: "person", summary: "pencil color NAME | pencil size N", parse: (c) => person(c, { verb: "pencil", what: one(c.words[0], ["color", "size"], "pencil"), value: c.words[1] ?? usage("pencil needs a value") }) },
   zoom: { group: "person", summary: "zoom in|out|100", parse: (c) => person(c, { verb: "zoom", how: one(c.words[0], ["in", "out", "100"], "zoom") }) },
   fit: { group: "person", summary: "fit", parse: (c) => person(c, { verb: "fit" }) },

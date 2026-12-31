@@ -149,7 +149,7 @@ export function baseDocOf(s: BaseInput): BaseDoc {
       }
       case "retitleItem": { const o = get(op.itemId); o.sync = mark; if (!failed) o.title = op.title.trim(); return; }
       case "removeItems": for (const id of op.itemIds) { const o = get(id); o.sync = mark; if (!failed) o.removing = true; } return;
-      case "updateSnapshot": case "editObject": get(op.itemId).sync = mark; return;
+      case "updateSnapshot": case "editObject": case "setControls": get(op.itemId).sync = mark; return;
       case "addStroke": if (!failed && !doc.strokes[op.stroke.id]) added.push({ ...op.stroke, createdAt: Number.MAX_SAFE_INTEGER, sync: "pending", removing: false }); return;
       case "removeStroke": strokeOver.set(op.strokeId, { sync: mark, removing: !failed }); return;
       case "renameScreen": titleSync = mark; if (!failed) title = op.title.trim(); return;

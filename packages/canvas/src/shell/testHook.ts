@@ -26,7 +26,7 @@ export interface Located { readonly x: number; readonly y: number; readonly ok: 
 export const VIEW_PROBE = {
   viewport: "include", pointer: "include", dpr: "include", theme: "include", camera: "include", autoFit: "include", moving: "include",
   animation: "summary", focus: "summary", tool: "include", holdPanning: "include", pencil: "include", selection: "summary", interacting: "include",
-  gesture: "summary", wheel: "omit:transient wheel accumulator", editing: "summary", comment: "include", sidePanel: "include", deferredCommand: "summary", following: "include",
+  gesture: "summary", wheel: "omit:transient wheel accumulator", editing: "summary", comment: "include", sidePanel: "include", bottomPanel: "include", deferredCommand: "summary", following: "include",
   capabilities: "include", pages: "include",
 } as const satisfies Record<keyof ViewState, "include" | "summary" | `omit:${string}`>;
 
@@ -218,6 +218,15 @@ export function installTestHook(rt: CanvasRuntime): void {
               text: details.querySelector<HTMLInputElement>("#piece-text")?.value ?? null, fill: details.querySelector<HTMLInputElement>("#piece-fill")?.value ?? null,
               size: details.querySelector("[data-size]")?.textContent ?? null } : null,
           } : null;
+          // The Interact side of focus: control labels in order, what can be kept, versions, compared tiles and the timeline's clips.
+          const trying = document.querySelector<HTMLElement>(".screens-interact"), clips = [...document.querySelectorAll<HTMLElement>(".screens-timeline [data-clip]")];
+          d.interact = trying ? {
+            controls: [...trying.querySelectorAll(".screens-control-label, .screens-control-action button")].map((el) => el.textContent ?? ""),
+            changed: [...trying.querySelectorAll(".screens-control-label[data-changed]")].map((el) => el.textContent ?? ""),
+            keep: !!trying.querySelector(".screens-interact-foot"), versions: trying.querySelectorAll(".screens-version").length,
+            version: [...trying.querySelectorAll(".screens-version")].findIndex((el) => el.getAttribute("aria-pressed") === "true") + 1,
+            replay: trying.querySelector(".screens-playback .button")?.textContent ?? null, compared: document.querySelectorAll('[data-tile][data-load="ready"]').length,
+            timeline: clips.map((el) => el.dataset.clip) } : null;
           // The format bar beside the selected piece, and the slide filmstrip under a focused slide.
           const bar = document.querySelector<HTMLElement>(".screens-format");
           d.format = bar ? { pid: bar.dataset.format, size: bar.querySelector<HTMLInputElement>(".screens-format-size")?.value ?? null,
