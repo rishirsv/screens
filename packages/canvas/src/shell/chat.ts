@@ -27,6 +27,7 @@ export class CommentChat {
   /** After a remount, comments missing from the attachment count as removed. Settled once the document is here. */
   private restored: ReadonlySet<string> | null = null;
   private revision = -1;
+  private disposed = false;
   private tail: Promise<unknown> = Promise.resolve();
   private readonly client: ScreenClient;
   private readonly chat: HostChat | null;
@@ -41,7 +42,8 @@ export class CommentChat {
     this.follow();
   }
 
-  dispose() { this.off(); }
+  /** The chat outlives this Screen's view, and may hold another Screen's comments by then. */
+  dispose() { this.disposed = true; this.off(); }
 
   /** Attaches, asks or copies, whichever the chat offers. Saved comments only. */
   async press(): Promise<ChatResult> {
@@ -54,6 +56,7 @@ export class CommentChat {
     if (!before) this.requested = false;
     this.left.clear(); this.restored = null; this.held ??= [];
     if (!await this.queue()) { this.held = before; return "refused"; }
+    if (this.disposed) return "failed";
     // The chat adds the words to the draft on every call, so they go in once per attachment.
     if (chat.drafts && !this.requested) {
       this.requested = await chat.send(COMMENTS_REQUEST, true);
@@ -91,7 +94,7 @@ export class CommentChat {
 
   private async update(): Promise<boolean> {
     const doc = this.client.get().committed;
-    if (!this.held || !doc || !this.chat) return false;
+    if (this.disposed || !this.held || !doc || !this.chat) return false;
     const blocks = commentBlocks(doc).filter((b) => !this.left.has(b.threadId));
     if (keyOf(blocks) === keyOf(this.held)) return true;
     this.flying = blocks; this.arrived = false;
@@ -99,7 +102,7 @@ export class CommentChat {
     this.flying = null;
     if (this.cleared) {
       this.cleared = false; this.detach();
-      if (ok && blocks.length) await this.chat.attach([]);
+      if (ok && blocks.length && !this.disposed) await this.chat.attach([]);
       return false;
     }
     if (!ok) return false;
