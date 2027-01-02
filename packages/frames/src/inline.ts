@@ -105,13 +105,13 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
     return url;
   };
   const inlined = (from: string, ref: string): string | null => { const p = resolve(from, ref); return p ? dataUrl(p) : null; };
-  // A linked or imported sheet goes in as text. An MCP App host's policy refuses a data: stylesheet, and the frame inherits that policy.
+  // A linked or imported sheet goes in as text, with any </style in it escaped. An MCP App host's policy refuses a data: stylesheet, and the frame inherits that policy.
   const sheets = new Map<string, string>();
   const sheet = (p: string): string | null => {
     const hit = sheets.get(p); if (hit !== undefined) return hit;
     if (expanding.has(p)) { diagnostics.push(`import cycle through ${p}`); return null; }
     expanding.add(p);
-    try { const css = rewriteCss(p, text(p)); sheets.set(p, css); return css; } finally { expanding.delete(p); }
+    try { const css = rewriteCss(p, text(p)).replace(/<\/style/gi, "<\\/style"); sheets.set(p, css); return css; } finally { expanding.delete(p); }
   };
   // Comments and strings match first and stay as written.
   const rewriteCss = (from: string, css: string): string =>
@@ -135,7 +135,7 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
     const rel = attr("rel").toLowerCase().split(/\s+/), p = rel.includes("stylesheet") && !rel.includes("alternate") ? resolve(entry, attr("href")) : null;
     const css = p && sheet(p);
     // Its id, media and other attributes stay, so the page's own styles and scripts still find it.
-    return css === null ? tag : `<style${attrs.replace(/\s(?:rel|href)=(?:"[^"]*"|'[^']*'|[^\s"'>]+)/gi, "").replace(/\s*\/?$/, "")}>${css.replace(/<\/style/gi, "<\\/style")}</style>`;
+    return css === null ? tag : `<style${attrs.replace(/\s(?:rel|href)=(?:"[^"]*"|'[^']*'|[^\s"'>]+)/gi, "").replace(/\s*\/?$/, "")}>${css}</style>`;
   });
   html = html.replace(/<script([^>]*\btype=["']module["'][^>]*)>([\s\S]*?)<\/script>/gi, (m, attrs: string, js: string) =>
     /\bsrc=/.test(attrs) ? m : `<script${attrs}>${rewriteJs(entry, js)}</script>`);
