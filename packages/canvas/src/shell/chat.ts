@@ -45,8 +45,8 @@ export class CommentChat {
   /** The chat outlives this Screen's view, and may hold another Screen's comments by then. */
   dispose() { this.disposed = true; this.off(); }
 
-  /** Attaches, asks or copies, whichever the chat offers. Saved comments only. */
-  async press(): Promise<ChatResult> {
+  /** Attaches, asks or copies, whichever the chat offers. Saved comments only. null: the person emptied the message box first. */
+  async press(): Promise<ChatResult | null> {
     const doc = this.client.get().committed, chat = this.chat;
     if (!doc) return "failed";
     const blocks = commentBlocks(doc), text = commentsMessage(doc, blocks);
@@ -55,7 +55,12 @@ export class CommentChat {
     const before = this.held;
     if (!before) this.requested = false;
     this.left.clear(); this.restored = null; this.held ??= [];
-    if (!await this.queue()) { this.held = before; return "refused"; }
+    if (!await this.queue()) {
+      // Emptied by the person meanwhile, which is their choice and not a refusal.
+      if (!this.held) return null;
+      if (!before) this.detach();
+      return "refused";
+    }
     if (this.disposed) return "failed";
     // The chat adds the words to the draft on every call, so they go in once per attachment.
     if (chat.drafts && !this.requested) {

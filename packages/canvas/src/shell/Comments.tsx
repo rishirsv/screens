@@ -329,7 +329,7 @@ function MessageAgent({ rt, doc }: { rt: CanvasRuntime; doc: BaseDoc }) {
   }, [said]);
   const failed = doc.threads.some((t) => t.sync === "failed" || t.comments.some((c) => c.sync === "failed"));
   const saving = doc.threads.some((t) => (t.sync !== "committed" && t.sync !== "failed") || t.comments.some((c) => c.sync !== "committed" && c.sync !== "failed"));
-  const run = async (act: () => Promise<ChatResult>) => {
+  const run = async (act: () => Promise<ChatResult | null>) => {
     if (busy) return;
     if (failed) { setSaid("unsaved"); return; }
     setBusy(true);
