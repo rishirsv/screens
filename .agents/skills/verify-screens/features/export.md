@@ -46,7 +46,7 @@ add_object title=Styled files='[{"path":"index.html","content":"<!DOCTYPE html><
 click @A.title
 click ui:Export
 download "ui:Export selection as HTML"
-expect last.name=Styled.html last.text~=charset last.text~=default-src last.text~=data:text/css last.text~=Café "last.text~=sandbox=\"allow-scripts\" srcdoc" last.bytes<1500
+expect last.name=Styled.html last.text~=charset last.text~=default-src last.text~=<style>body{color:rgb(1,2,3)}</style> last.text~=Café "last.text~=sandbox=\"allow-scripts\" srcdoc" last.bytes<1500
 add_object title=Headless files='[{"path":"index.html","content":"<body><header>Top</header></body>"}]' x=600 y=0 as=@B
 click @B.title
 click ui:Export
