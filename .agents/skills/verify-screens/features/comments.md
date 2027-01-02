@@ -20,7 +20,7 @@ A comment thread is a pin with a conversation, pinned to a snapshot or to the ca
 - `comment-step`: N and Shift+N open each thread in the panel's order without taking the keyboard from the canvas.
 - `comment-live`: agent comments, replies and resolves appear on an open canvas without a reload, and canvas comments are readable through MCP. `get_view` lists open threads in view and the thread the person has open.
 - `comment-failed`: a reply whose save fails stays visible as failed with a toast, and Retry saves it.
-- `comment-replay`: the same `opId` returns the original result and changes nothing.
+- `comment-replay`: the same `opId` returns the original result and changes nothing, also when the element the call named is gone by then.
 - `comment-replay-changed`: the same `opId` with a different point or text is refused, for a new thread and a move.
 - `comment-invalid`: blank text, a point outside the snapshot and a missing thread are refused by the service.
 - `comment-element`: in Comment mode the element under the pointer is outlined and named. A comment or area attaches to the smallest element that holds it, follows it when an edit moves or resizes it, and keeps it through a restart. `list_comments` gives the element's ID, name, present text and whether it exists.
@@ -406,6 +406,16 @@ expect doc.rev=+0 doc.threads.size=1 doc.@T.x=0.1 last.id=@T last.status=committ
 reply_comment threadId=@T text=Again opId=c-replay-2
 reply_comment threadId=@T text=Again opId=c-replay-2
 expect doc.@T.comments=2
+add_object title=Pricing files=fixture:pieces x=1000 y=0 width=400 height=300 as=@P
+add_comment itemId=@P elementId=cta text=Bigger opId=c-replay-3 as=@E
+move_comment threadId=@E itemId=@P elementId=cta x=30 y=230 opId=c-replay-4
+edit_object itemId=@P edits='[{"at":"cta","remove":true}]'
+wait doc.@E.gone=true
+mark
+add_comment itemId=@P elementId=cta text=Bigger opId=c-replay-3
+expect last.id=@E last.status=committed
+move_comment threadId=@E itemId=@P elementId=cta x=30 y=230 opId=c-replay-4
+expect doc.rev=+0 last.status=committed
 ```
 
 ```screens id=comment-replay-changed

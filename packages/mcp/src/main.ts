@@ -252,13 +252,16 @@ async function readComments(s: Service, id: string): Promise<{ doc: ScreenDoc; e
   return { doc, elements };
 }
 /** Where a comment tool's caller wants the pin: an element of an object, or a point. */
-async function commentPlace(s: Service, a: { screenId: string; itemId?: string; elementId?: string; x?: number; y?: number }): Promise<ThreadPosition & { piece?: string }> {
+async function commentPlace(s: Service, tool: string, a: { opId?: string; screenId: string; itemId?: string; elementId?: string; x?: number; y?: number }): Promise<ThreadPosition & { piece?: string }> {
   const doc = await s.read(a.screenId);
   if (a.elementId === undefined) {
     if (a.x === undefined || a.y === undefined) throw new Error("give x and y, or itemId with elementId");
     return positionFromInput(doc, a.itemId, a.x, a.y);
   }
   if (a.itemId === undefined) throw new Error("elementId needs itemId");
+  // A retry is answered by its receipt, whatever became of the element since, so its place no longer matters.
+  if (a.opId !== undefined && (await s.status(a.opId, { screenId: a.screenId, request: callerRequest(tool, a) })).status !== "unknown")
+    return { anchor: { kind: "item", itemId: a.itemId }, x: 0, y: 0, piece: a.elementId };
   const layout = await s.layout(a.screenId, a.itemId), e = layout?.elements.find((x) => x.pid === a.elementId);
   if (!layout) throw new Error("the object could not be measured; give x and y instead");
   if (!e) throw new Error(`no element ${a.elementId} in ${a.itemId}; read_object lists its pieces`);
@@ -821,7 +824,7 @@ server.registerTool("add_comment", {
   inputSchema: { screenId, text: z.string(), itemId: z.string().optional(), ...point, opId },
 }, async (a) => {
   const opId = a.opId ?? newId(), id = recordIdFor(opId, "t"), commentId = recordIdFor(opId, "c");
-  const at = await commentPlace(await service(), a);
+  const at = await commentPlace(await service(), "add_comment", a);
   return mutate(a.screenId, { type: "addThread", thread: { id, ...at, comment: { id: commentId, text: a.text } } },
     opId, { id, threadId: id, commentId }, threadResult(a.screenId, id), callerRequest("add_comment", a));
 });
@@ -849,7 +852,7 @@ server.registerTool("move_comment", {
   description: "Move a comment pin: onto an element of an object (itemId with elementId), onto an item (itemId, with x/y in item pixels) or onto the canvas (world x/y). Only when the person asked you to.",
   inputSchema: { screenId, threadId: z.string(), itemId: z.string().optional(), ...point, opId },
 }, async (a) => {
-  const at = await commentPlace(await service(), a);
+  const at = await commentPlace(await service(), "move_comment", a);
   return mutate(a.screenId, { type: "moveThread", threadId: a.threadId, ...at }, a.opId, { threadId: a.threadId },
     threadResult(a.screenId, a.threadId), callerRequest("move_comment", a));
 });
