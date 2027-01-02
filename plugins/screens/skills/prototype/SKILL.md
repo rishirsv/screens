@@ -5,7 +5,7 @@ description: Make a design on Screens work so a person can try or explore it, su
 
 # Prototype
 
-Load `get_guide` with topic `prototypes` for the toolkit and tools. Follow the design skill for how the design looks. This skill covers what to build, what to expose and how to check it.
+Load `get_guide` with topic `prototypes` for the toolkit and tools. Follow the design skill for how the design looks and for where its style comes from. This skill covers what to build, what to expose and how to check it.
 
 ## Choose the workflow
 

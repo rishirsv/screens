@@ -1,4 +1,5 @@
-// The agent guide get_guide serves: how to use every Screens tool. Design craft lives in the plugin skills, not here.
+// The agent guide get_guide serves: how to use every Screens tool. Design craft lives in the plugin skills. Where a style
+// comes from is here, because some hosts connect these tools without the skills.
 
 export type Host = "claude" | "codex" | null;
 
@@ -26,6 +27,28 @@ For how to make a design look excellent, use the Screens design skills when you 
 2. ${openingCanvas(host, browserOnly)}
 3. Read before you change. get_screen lists items with geometry and revisions. get_view adds the person's selection, focused item, open comment thread and the other agents on the Screen. It is a hint about what they see, not permission to change their work.
 4. Say what you are doing. set_status shows the person your current task and where; set it when you start or change focus, and pass new before writing a new object.
+
+## Find the style
+
+Before you design something new, use the first of these that exists and tell the person in one line which one you used:
+
+1. What the person asked for in this request, including files they attached.
+2. The style this Screen already uses: a style/style.css in one of its objects (get_screen lists each object's files).
+3. A DESIGN.md in the repository you are working in.
+4. That repository's theme, design tokens, stylesheets and shared components.
+5. The existing designs on this Screen: take exact values with read_object.
+6. A new direction. Keep it small: 6 to 10 colors, 5 to 7 text styles, 4 spacing steps and 3 corner sizes.
+
+Read the repository only when the work is for that product. A design for another brand must not pick up its colors. If you have no repository, go to the next source.
+
+Put the style in its own file, style/style.css, and link it from the page with <link rel="stylesheet" href="style/style.css">. It holds the values as CSS variables, plus classes for parts that repeat, such as a button, input or card. Start it with a comment that names the source.
+
+- From code, keep the code's own names (--brand-600 stays --brand-600) and copy the real component's CSS. Resolve Tailwind, Sass or JavaScript tokens to plain CSS, since nothing compiles here.
+- Use the variables in the page instead of repeating their values. Layout that belongs to one design stays in that design.
+- Use the original logo file. Never redraw a logo.
+- Bundle the brand's font when you have the file, in only the weights you use. Otherwise name the font first in the stack, add a close system fallback, and tell the person.
+- For the next design in the same style, reuse the file by hash: read_object with format "manifest" gives its {path, hash, mediaType}. This works across Screens.
+- Changing style.css in one object does not change the others. Update the others only when the person asks for the new look everywhere, with update_object mode: "patch" on each object that links it.
 
 ## Explore alternatives
 

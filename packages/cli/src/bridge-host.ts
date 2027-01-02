@@ -9,6 +9,12 @@ import type { Browser } from "playwright-core";
 import type { Service } from "@screens/client";
 import { noise, FIXTURES } from "./fixtures.ts";
 
+/** The policy the Codex app puts on an embedded view, read from the app. Every frame inside the view inherits it. */
+const CODEX_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; style-src 'self' 'unsafe-inline'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'";
+
+/** A font whose only letter, A, is four ems wide, so a page's layout shows whether it loaded. */
+const WIDE_FONT = "AAEAAAAKAIAAAwAgT1MvMkE4SE8AAAEoAAAAYGNtYXAADACUAAABkAAAADRnbHlmAAAAAAAAAcwAAAABaGVhZC3SuMAAAACsAAAANmhoZWEDIg7bAAAA5AAAACRobXR4EZQAAAAAAYgAAAAIbG9jYQAAAAAAAAHEAAAABm1heHAAAwACAAABCAAAACBuYW1lZVhcPwAAAdAAAAAqcG9zdAADAAAAAAH8AAAAIAABAAAAAQAA00HEEl8PPPUAAwPoAAAAAOdeO/AAAAAA51478AAAAAAAAAAAAAAAAwACAAAAAAAAAAEAAAMg/zgAAA+gAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAACAAEAAAACAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwjKAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAPz8/PwAAAEEAQQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAB9AAAD6AAAAAAAAIAAAADAAAAFAADAAEAAAAUAAQAIAAAAAQABAABAAAAQf//AAAAQf///8AAAQAAAAAAAAAAAAAAAAAAAAAAAAACAB4AAQAAAAAAAQAEAAAAAwABBAkAAQAIAARXaWRlAFcAaQBkAGUAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
 export async function verifyBridge(browser: Browser, home: string, screenId: string, service: Service, secret: string, origins: readonly string[], messagesOnly = false, adapterHost: "claude" | "codex" = "codex"): Promise<Record<string, unknown>> {
   const adapter = new Client({ name: "screens-bridge-host", version: "1" });
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve("packages/mcp/src/main.ts"), "--host", adapterHost], env: { ...process.env, SCREENS_HOME: home } as Record<string, string>, stderr: "ignore" });
@@ -55,7 +61,7 @@ window.__displayRequests=[];window.__saved=[];window.__messages=[];const app=doc
 addEventListener('message',async(e)=>{if(e.source!==app.contentWindow||!e.data||e.data.jsonrpc!=='2.0')return;const m=e.data;if(m.method==='ui/notifications/initialized'){e.source.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{screenId:${JSON.stringify(screenId)}}}},'*');return;}if(m.id===undefined||!m.method)return;
 try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26',hostCapabilities:${adapterHost === "codex" ? "{downloadFile:{},message:{text:{}}}" : "{message:{text:{}}}"},hostInfo:{name:'screens-cli',version:'1'},hostContext:{displayMode:'inline',availableDisplayModes:['inline','fullscreen']}};else if(m.method==='ui/request-display-mode'){const pressed=e.userActivation?.isActive===true;window.__displayRequests.push({mode:m.params.mode,pressed});result={mode:pressed?'fullscreen':'inline'};}else if(m.method==='ui/download-file'){window.__saved.push(m.params.contents[0].resource);result={};}else if(m.method==='ui/message'){window.__messages.push(m.params);result=window.__refuseMessages?{isError:true}:{};}else if(m.method==='tools/call')result=await __appTool(m.params.name,m.params.arguments);else throw Error('unsupported method');e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*');}catch(err){e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:String(err)}},'*');}});
 </script></body></html>`;
-    await page.route("https://screens.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: host }));
+    await page.route("https://screens.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", headers: { "content-security-policy": CODEX_CSP }, body: host }));
     await page.goto(`https://screens.test/s/${screenId}`);
     await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.document.querySelector("#root"));
     const appFrame = page.frames().find((f) => f !== page.mainFrame())!;
@@ -66,7 +72,7 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     await page.waitForFunction(() => (window as any).__displayRequests.length > 0, null, { timeout: 5000 });
     const firstAsk = (await displayRequests())[0]!;
     if (firstAsk.mode !== "fullscreen" || firstAsk.pressed) throw new Error(`the view's first display request was ${JSON.stringify(firstAsk)}, not an unpressed fullscreen request`);
-    const added = await tool("add_object", { screenId, title: "Bridge probe", x: 0, y: 0, width: 400, height: 300, files: [{ path: "index.html", content: "<!doctype html><html><head><link rel='stylesheet' href='./style.css'></head><body><p data-pid='title'>Before</p><p id='probe'>waiting</p><script>fetch('https://blocked.invalid/').then(()=>probe.textContent='loaded',()=>probe.textContent='blocked')</script></body></html>" }, { path: "style.css", content: "body{background:rgb(1,2,3)}" }] });
+    const added = await tool("add_object", { screenId, title: "Bridge probe", x: 0, y: 0, width: 400, height: 300, files: [{ path: "index.html", content: "<!doctype html><html><head><link rel='stylesheet' href='./style.css'></head><body><p data-pid='title'>Before</p><p id='probe'>waiting</p><span id='wide'>A</span><script>fetch('https://blocked.invalid/').then(()=>probe.textContent='loaded',()=>probe.textContent='blocked')</script></body></html>" }, { path: "style.css", content: "@import 'type/type.css' screen;body{background:rgb(1,2,3)}" }, { path: "type/type.css", content: "@font-face{font-family:'Wide';src:url(wide.ttf) format('truetype')}#wide{font:10px Wide,serif}" }, { path: "type/wide.ttf", content: WIDE_FONT, encoding: "base64" }] });
     const id = (added.structuredContent as { itemId: string }).itemId;
     if (!id) throw new Error("add_object did not return an item ID");
     await appFrame.locator(`[data-item="${id}"]`).waitFor({ timeout: 15000 });
@@ -79,6 +85,7 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     const mode = await snap.contentFrame().locator("body").evaluate(() => document.compatMode);
     if (mode !== "CSS1Compat") throw new Error(`the snapshot frame renders in ${mode}, not standards mode`);
     await snap.contentFrame().locator("body").evaluate((body) => { if (getComputedStyle(body).backgroundColor !== "rgb(1, 2, 3)") throw new Error("inlined stylesheet did not load"); });
+    await snap.contentFrame().locator("#wide").evaluate(async (wide) => { for (let i = 0; i < 50 && wide.getBoundingClientRect().width !== 40; i++) await new Promise((done) => setTimeout(done, 50)); if (wide.getBoundingClientRect().width !== 40) throw new Error("bundled font did not load"); });
     await tool("edit_object", { screenId, itemId: id, edits: [{ at: "title", text: "After" }] });
     await snap.contentFrame().locator('[data-pid="title"]').filter({ hasText: "After" }).waitFor({ timeout: 15000 });
     // Copy as image: the picture comes through the relay, because this page cannot reach the service's image address.
@@ -334,7 +341,7 @@ else if(m.method==='tools/call'){window.__calls++;reply({error:{code:-32603,mess
 else if(m.method==='ui/open-link'){window.__links.push(m.params.url);reply({result:{}});}
 else reply({error:{code:-32601,message:'Method not found'}});});
 </script></body></html>`;
-    await page.route("https://screens.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: host }));
+    await page.route("https://screens.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", headers: { "content-security-policy": CODEX_CSP }, body: host }));
     await page.goto("https://screens.test/");
     await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.document.querySelector("#root"));
     const appFrame = page.frames().find((f) => f !== page.mainFrame())!;

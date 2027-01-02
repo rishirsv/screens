@@ -30,6 +30,21 @@ const srcset = (value: string): (readonly [string, string])[] =>
 const JS = /\.(m?js)$/i;
 const CSS = /\.css$/i;
 
+/** An imported sheet in place of its @import, under the import's layer, supports and media conditions. */
+const conditioned = (css: string, conditions: string): string => {
+  let rest = conditions.trim();
+  const wraps: string[] = [];
+  const layer = /^layer(?:\(([^)]*)\))?(?=\s|$)/i.exec(rest);
+  if (layer) { wraps.push(`@layer ${layer[1] ?? ""}`); rest = rest.slice(layer[0].length).trim(); }
+  if (/^supports\(/i.test(rest)) {
+    let end = 8, depth = 1;
+    while (depth && ++end < rest.length) depth += rest[end] === "(" ? 1 : rest[end] === ")" ? -1 : 0;
+    wraps.push(`@supports (${rest.slice(9, end)})`); rest = rest.slice(end + 1).trim();
+  }
+  if (rest) wraps.push(`@media ${rest}`);
+  return wraps.reduceRight((body, at) => `${at}{${body}}`, css);
+};
+
 /** Pure given `read`. Unresolvable references become diagnostics, never network URLs. A page that can run code gets the
  *  prototype toolkit after the bridge; withSaved gives it the values saved for it. */
 export function inlineBundle(entry: string, manifest: AssetManifest, read: (hash: string) => Uint8Array | null): InlineResult {
@@ -90,11 +105,19 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
     return url;
   };
   const inlined = (from: string, ref: string): string | null => { const p = resolve(from, ref); return p ? dataUrl(p) : null; };
+  // A linked or imported sheet goes in as text, with any </style in it escaped. An MCP App host's policy refuses a data: stylesheet, and the frame inherits that policy.
+  const sheets = new Map<string, string>();
+  const sheet = (p: string): string | null => {
+    const hit = sheets.get(p); if (hit !== undefined) return hit;
+    if (expanding.has(p)) { diagnostics.push(`import cycle through ${p}`); return null; }
+    expanding.add(p);
+    try { const css = rewriteCss(p, text(p)).replace(/<\/style/gi, "<\\/style"); sheets.set(p, css); return css; } finally { expanding.delete(p); }
+  };
+  // Comments and strings match first and stay as written.
   const rewriteCss = (from: string, css: string): string =>
-    css.replace(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)["']?\s*\)?/g, (m, ref: string) => {
-      const u = inlined(from, ref); return u ? `@import url("${u}")` : m;
-    }).replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (m, _q, ref: string) => {
-      const u = inlined(from, ref.trim()); return u ? `url("${u}")` : m;
+    css.replace(/\/\*[\s\S]*?\*\/|@import\s+(?:url\()?\s*["']?([^"')\s;]+)["']?\s*\)?([^;]*);?|url\(\s*(["']?)([^"')]+)\3\s*\)|"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'/g, (m, sheetRef?: string, conditions?: string, _q?: string, ref?: string) => {
+      if (sheetRef) { const p = resolve(from, sheetRef), body = p && sheet(p); return body === null ? m : conditioned(body, conditions ?? ""); }
+      const u = ref ? inlined(from, ref.trim()) : null; return u ? `url("${u}")` : m;
     });
   // Relative module specifiers become screens:/<path> keys that the import map resolves to data: modules.
   const rewriteJs = (from: string, js: string): string =>
@@ -106,6 +129,14 @@ function build(entry: string, manifest: AssetManifest, read: (hash: string) => U
   const runs = checkClassOf(html, manifest) === "load";
   // Inline module scripts and styles first, so their bodies get rewritten too.
   html = html.replace(/<style([^>]*)>([\s\S]*?)<\/style>/gi, (_m, attrs: string, css: string) => `<style${attrs}>${rewriteCss(entry, css)}</style>`);
+  html = html.replace(/<!--[\s\S]*?-->|<script[\s>][\s\S]*?<\/script>|<link(\s[^>]*)>/gi, (tag, attrs?: string) => {
+    if (!attrs || /\sdisabled(?=[\s=/]|$)/i.test(attrs)) return tag;
+    const attr = (key: string) => { const m = new RegExp(`\\s${key}=(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(attrs); return m?.[1] ?? m?.[2] ?? m?.[3] ?? ""; };
+    const rel = attr("rel").toLowerCase().split(/\s+/), p = rel.includes("stylesheet") && !rel.includes("alternate") ? resolve(entry, attr("href")) : null;
+    const css = p && sheet(p);
+    // Its id, media and other attributes stay, so the page's own styles and scripts still find it.
+    return css === null ? tag : `<style${attrs.replace(/\s(?:rel|href)=(?:"[^"]*"|'[^']*'|[^\s"'>]+)/gi, "").replace(/\s*\/?$/, "")}>${css}</style>`;
+  });
   html = html.replace(/<script([^>]*\btype=["']module["'][^>]*)>([\s\S]*?)<\/script>/gi, (m, attrs: string, js: string) =>
     /\bsrc=/.test(attrs) ? m : `<script${attrs}>${rewriteJs(entry, js)}</script>`);
   // Every asset attribute of every start tag, quoted or not. Links are navigation, not assets.
@@ -137,6 +168,12 @@ let paused=false,frames=new Map(),frameId=0;
 window.requestAnimationFrame=(fn)=>{if(typeof fn!=="function")return rawRaf(fn);const id=++frameId,run=(t)=>{if(!paused&&frames.delete(id))fn(t)};frames.set(id,run);if(!paused)rawRaf(run);return id};
 window.cancelAnimationFrame=(id)=>{frames.delete(id)};
 addEventListener("load",()=>p({kind:"ready"}));
+// An MCP App host's policy refuses data: fonts. Loading the same bytes from script is not a fetch, so the policy allows it.
+const faces=new Set(),loadFaces=(rules)=>{for(const r of rules){if(r.cssRules)loadFaces(r.cssRules);if(!(r instanceof CSSFontFaceRule)||faces.has(r.cssText))continue;faces.add(r.cssText);
+const s=r.style,get=(k)=>s.getPropertyValue(k),m=/url\\(\\s*["']?data:[^,"')]*;base64,([^"')]+)/.exec(get("src"));if(!m)continue;
+const d={};for(const [k,v] of [["style","font-style"],["weight","font-weight"],["stretch","font-stretch"],["unicodeRange","unicode-range"],["display","font-display"],["featureSettings","font-feature-settings"]])if(get(v))d[k]=get(v);
+try{const f=new FontFace(get("font-family").replace(/^["']|["']$/g,""),Uint8Array.from(atob(m[1]),(c)=>c.charCodeAt(0)),d);document.fonts.add(f);f.load().catch(()=>{})}catch(_){}}};
+document.addEventListener("securitypolicyviolation",(e)=>{if(e.effectiveDirective==="font-src"&&e.blockedURI.startsWith("data"))for(const x of document.styleSheets)try{loadFaces(x.cssRules)}catch(_){}});
 addEventListener("error",(e)=>{if(e.target===window)p({kind:"error",message:String(e.message||"error").slice(0,200)})});
 const PID=/^[a-z][a-z0-9-]{0,23}$/,at=(pid)=>pid?document.querySelector('[data-pid="'+pid+'"]'):null,piece=(t)=>t&&t.closest?t.closest("[data-pid]"):null,pidOf=(el)=>el.getAttribute("data-pid");
 const free=(el)=>/absolute|fixed/.test(getComputedStyle(el).position),px=(v,d)=>{const n=parseFloat(v);return isFinite(n)?n:d};
