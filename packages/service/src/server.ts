@@ -406,7 +406,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const doc = getDoc(screenId), ops = op?.type === "batch" && Array.isArray(op.ops) ? op.ops : [op];
     await Promise.all(ops.map(async (o) => {
       const at = o?.type === "addThread" ? o.thread : o?.type === "moveThread" ? o : null, it = at?.anchor?.kind === "item" ? doc?.items[at.anchor.itemId] : undefined;
-      if (!at || it?.kind !== "html-snapshot") return;
+      if (!at || at.piece === null || it?.kind !== "html-snapshot") return;
       const m = measure(it).catch(() => null);
       let timer: NodeJS.Timeout | undefined;
       await (at.piece !== undefined ? m : Promise.race([m, new Promise((r) => { timer = setTimeout(r, LAYOUT_WAIT_MS); })]));

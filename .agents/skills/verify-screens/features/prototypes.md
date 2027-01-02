@@ -15,6 +15,7 @@ An object whose script uses `window.screens` declares controls, states and a tim
 - `proto-late-pinch`: a second finger that joins after the first has moved starts the pinch at zoom 0, with no jump.
 - `proto-interact`: with the Interact pointer, a click reaches the design; a control changed in the panel shows in `get_view` as `trying` and saves nothing until Keep. The person's undo after Keep takes the document back, and the value is unsaved in the panel again.
 - `proto-comment-view`: a comment written after changing a control carries `view`, and `current` turns false after the object changes.
+- `proto-comment-trying`: while a design shows unsaved settings, a comment stays at its point and is not put on an element.
 - `proto-saved-output`: saved values show in the stored poster, `get_poster`, an HTML export and a duplicate.
 - `proto-try-edge`: a `try_object` drag that ends past the design's edge still reaches the design through its release.
 - `proto-pointer`: in Focus, a drag with Move moves the piece as a layer edit and the design's gesture never fires; undo puts the piece back. The same drag with Interact reaches the design and leaves the document unchanged.
@@ -162,6 +163,31 @@ expect last.threads.0.comments.0.view.values has Timer.Loud last.threads.0.comme
 edit_object itemId=@A edits='[{"at":"status","text":"Waiting"}]'
 list_comments itemId=@A
 expect last.threads.0.comments.0.view.current=false
+```
+
+```screens id=proto-comment-trying
+add_object title=Steps width=400 height=300 as=@A files='[{"path":"index.html","content":"<body style=margin:0><div id=box style=display:flex;flex-direction:column><button data-pid=one style=height:60px>One</button><button data-pid=two style=height:60px>Two</button></div><script>screens.dial(\"Steps\",{Swap:false}).subscribe(v=>box.style.flexDirection=v.Swap?\"column-reverse\":\"column\")</script>"}]'
+focus @A
+wait frames.@A.load=ready
+tool comment
+move to @A+200,30
+wait dom.target.id=one
+key i
+wait dom.interact.controls has Swap
+click ui:Swap
+tool comment
+move to @A+200,30
+settle
+expect dom.target=null
+click @A+200,30
+type About Two
+click ui:"Include this view and its settings"
+click ui:Send as=@T
+expect doc.@T.element=null
+key Escape
+tool move
+drag @T by 0,60
+expect doc.@T.element=null doc.@T.at.1>50
 ```
 
 ```screens id=proto-saved-output

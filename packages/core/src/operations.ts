@@ -18,7 +18,8 @@ export interface NewStroke { readonly id: StrokeId; readonly anchor: StrokeAncho
 /** Author and time come from the Context, never from the client. */
 export interface NewComment { readonly id: CommentId; readonly text: string; readonly view?: TriedView }
 /** On an object, a thread goes on the smallest element that holds its point or area. piece names another one. */
-export interface NewThread extends ThreadPosition { readonly id: ThreadId; readonly comment: NewComment; readonly piece?: string }
+/** piece names the element to go on. Without one it is the smallest under the point, and with null there is none. */
+export interface NewThread extends ThreadPosition { readonly id: ThreadId; readonly comment: NewComment; readonly piece?: string | null }
 
 export type Operation =
   | { readonly type: "addItem"; readonly item: NewItem }
@@ -42,7 +43,7 @@ export type Operation =
   | { readonly type: "removeStroke"; readonly strokeId: StrokeId }
   | { readonly type: "addThread"; readonly thread: NewThread }
   /** Re-anchors too: item → world, world → item, item → item. Last writer wins, like moveItems. */
-  | { readonly type: "moveThread"; readonly threadId: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number; readonly piece?: string }
+  | { readonly type: "moveThread"; readonly threadId: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number; readonly piece?: string | null }
   /** A person's reply to a resolved thread reopens it. */
   | { readonly type: "addComment"; readonly threadId: ThreadId; readonly comment: NewComment }
   /** Guarded text replacement: replies and moves do not invalidate an edit. */
@@ -569,7 +570,7 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       // A comment region keeps its world size when the pin moves onto another item or off one.
       const next = { anchor: op.anchor, x: op.x, y: op.y, ...(cur.area ? { area: reanchorArea(cur.area, cur.anchor, op.anchor, (id) => { const it = d.items[id]; return it && { w: it.width, h: it.height }; }) } : {}) };
       checkPosition(d, next);
-      if (!same(cur.anchor, next.anchor) || cur.x !== next.x || cur.y !== next.y || (op.piece !== undefined && op.piece !== cur.element?.pid))
+      if (!same(cur.anchor, next.anchor) || cur.x !== next.x || cur.y !== next.y || (op.piece != null && op.piece !== cur.element?.pid))
         touchThread(d, cur, { ...next, element: elementUnder(d, next, op.piece, ctx) });
       return;
     }
@@ -757,8 +758,9 @@ function newComment(d: Draft, c: NewComment, ctx: Context): Comment {
 const FOLLOWED: ReadonlySet<string> = new Set(["x", "y", "area", "element"]);
 const placeIn = (e: ThreadElement | undefined) => e && [e.pid, e.x, e.y, e.w ?? null, e.h ?? null];
 
-/** The element a position is on: `piece` when named, else the smallest one that holds it. */
-function elementUnder(d: Draft, p: ThreadPosition, piece: string | undefined, ctx: Context): ThreadElement | undefined {
+/** The element a position is on: `piece` when named, none for null, else the smallest one that holds it. */
+function elementUnder(d: Draft, p: ThreadPosition, piece: string | null | undefined, ctx: Context): ThreadElement | undefined {
+  if (piece === null) return undefined;
   const it = p.anchor.kind === "item" ? d.items[p.anchor.itemId] : undefined;
   const layout = it?.kind === "html-snapshot" ? ctx.layouts?.get(layoutKey(it)) : undefined;
   if (piece === undefined) { const e = layout && elementAt(layout, p); return e ? elementOf(layout, e, p) : undefined; }

@@ -328,13 +328,21 @@ export class CanvasRuntime {
     this.contextTimer = setTimeout(() => { this.contextTimer = null; this.run({ type: "publish-context" }); }, 100);
   }
 
+  /** Elements are measured at a design's saved settings. While it shows unsaved ones they may be elsewhere, so a comment
+   *  put on it then stays at its point and names none. */
+  private seenAt(op: Operation): Operation {
+    const at = op.type === "addThread" ? op.thread : op.type === "moveThread" ? op : null;
+    if (at?.anchor.kind !== "item" || !this.interact.tried(at.anchor.itemId)) return op;
+    return op.type === "addThread" ? { ...op, thread: { ...op.thread, piece: null } } : { ...op, piece: null } as Operation;
+  }
+
   private run(e: ReturnType<typeof step>["effects"][number]) {
     const c = this.client;
     switch (e.type) {
       case "capture": try { this.stage?.setPointerCapture(e.pointerId); } catch { /* pointer gone */ } return;
       case "release": try { this.stage?.releasePointerCapture(e.pointerId); } catch { /* pointer gone */ } return;
       case "submit": {
-        const h = c.submit(e.op, this.filesFor(e.op)), g = e.endsPreview;
+        const op = this.seenAt(e.op), h = c.submit(op, this.filesFor(op)), g = e.endsPreview;
         // Clear the preview after the revision lands (or the op fails), unless a newer gesture has taken over the broadcast.
         if (g) void h.settled().finally(() => { if (this.previewGesture === g) { this.previewGesture = null; c.transient(g, null); } });
         return;

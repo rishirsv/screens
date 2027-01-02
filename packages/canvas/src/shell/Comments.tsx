@@ -93,7 +93,7 @@ function Target({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseDoc; view: View
   const at = commentTarget(view, doc, picking ? pointer : null), itemId = at?.anchor.kind === "item" ? at.anchor.itemId : null;
   // Asked for once the pointer is on the object, and again when its content or size changes.
   useEffect(() => { if (itemId) rt.elements.want(itemId); });
-  const layout = itemId ? rt.elements.of(itemId) : null, r = itemId ? doc.byId.get(itemId)?.rect : undefined, e = at && layout && elementAt(layout, at);
+  const layout = itemId && !rt.interact.tried(itemId) ? rt.elements.of(itemId) : null, r = itemId ? doc.byId.get(itemId)?.rect : undefined, e = at && layout && elementAt(layout, at);
   if (!e || !r) return null;
   return <div className="screens-comment-target" data-element={e.pid} aria-hidden="true" style={{ left: r.x + e.x * r.w, top: r.y + e.y * r.h, width: e.w * r.w, height: e.h * r.h }}><span>{e.name}</span></div>;
 }
