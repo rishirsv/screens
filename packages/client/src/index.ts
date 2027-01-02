@@ -37,6 +37,23 @@ export interface ScreenState {
 }
 export interface OperationHandle { readonly id: string; settled(): Promise<Outcome> }
 
+/** What the chat around an app view offers, by the capabilities it declares and never by its name. */
+export interface HostChat {
+  /** The message box holds attachments that the view can replace (openai/modelContext). */
+  readonly attaches: boolean;
+  /** A message can wait in the message box for the person to send (openai/message). */
+  readonly drafts: boolean;
+  /** Takes messages at all. */
+  readonly messages: boolean;
+  /** False when the chat refuses. True never means that the person allowed it or that the agent read it. */
+  send(text: string, draft: boolean): Promise<boolean>;
+  /** Replaces everything this view attached. False when the chat refuses. */
+  attach(blocks: readonly { readonly text: string; readonly title: string; readonly group: string }[]): Promise<boolean>;
+  /** The texts attached now. */
+  context(): readonly string[];
+  onContext(cb: (texts: readonly string[]) => void): () => void;
+}
+
 export interface ScreenClient {
   readonly transportKind: "websocket" | "app";
   readContent(hash: string): Promise<Uint8Array>;
@@ -45,8 +62,8 @@ export interface ScreenClient {
   still(itemId: string, contentVersion: string): Promise<Uint8Array>;
   /** Hands the person a file through the host that embeds this view. False when there is no such host or it refuses. */
   saveFile(name: string, bytes: Uint8Array): Promise<boolean>;
-  /** Posts the person's message in the chat that embeds this view. False when there is no such chat or it refuses. */
-  sendMessage(text: string): Promise<boolean>;
+  /** The chat that embeds this view. null in a browser tab. */
+  readonly chat: HostChat | null;
   readonly screenId: ScreenId;
   get(): ScreenState;
   subscribe(cb: () => void): () => void;
@@ -165,8 +182,8 @@ export interface ServiceTransport {
   sendChunk(hash: string, size: number, offset: number, bytes: Uint8Array): Promise<{ held: number }>;
   /** App views: asks the host to save a file, given as bytes or base64. null when the host cannot. */
   readonly saveFile?: ((name: string, file: string | Uint8Array) => Promise<boolean>) | null;
-  /** App views: posts in the chat that embeds the page. */
-  sendMessage?(text: string): Promise<boolean>;
+  /** App views: the chat that embeds the page. */
+  readonly chat?: HostChat;
   onEvent(cb: (message: ServerMessage) => void): () => void;
   onConnection(cb: (connected: boolean) => void): () => void;
   close(): void;
@@ -482,7 +499,7 @@ export function connectService(transport: ServiceTransport): Service {
       screenId, transportKind: transport.kind, readContent: service.readContent,
       still: async (itemId, contentVersion) => base64ToBytes(await request<string>({ t: "still", screenId, itemId, contentVersion })),
       saveFile: async (name, bytes) => (await transport.saveFile?.(name, bytes)) ?? false,
-      sendMessage: async (text) => (await transport.sendMessage?.(text)) ?? false,
+      chat: transport.chat ?? null,
       poster: (itemId, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, contentVersion, size }),
       get: () => state,
       subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },

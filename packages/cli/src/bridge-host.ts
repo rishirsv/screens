@@ -5,11 +5,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import type { Browser } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 import type { Service } from "@screens/client";
 import { noise, FIXTURES } from "./fixtures.ts";
 
-export async function verifyBridge(browser: Browser, home: string, screenId: string, service: Service, secret: string, origins: readonly string[], messagesOnly = false, adapterHost: "claude" | "codex" = "codex"): Promise<Record<string, unknown>> {
+export async function verifyBridge(browser: Browser, home: string, screenId: string, service: Service, secret: string, origins: readonly string[], only: "messages" | "chat" | null = null, adapterHost: "claude" | "codex" = "codex"): Promise<Record<string, unknown>> {
   const adapter = new Client({ name: "screens-bridge-host", version: "1" });
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve("packages/mcp/src/main.ts"), "--host", adapterHost], env: { ...process.env, SCREENS_HOME: home } as Record<string, string>, stderr: "ignore" });
   await adapter.connect(transport);
@@ -51,16 +51,17 @@ export async function verifyBridge(browser: Browser, home: string, screenId: str
       return answer;
     });
     const host = `<!doctype html><html><head><style>html,body,iframe{margin:0;width:100%;height:100%;border:0}</style></head><body><iframe id="app"></iframe><script>
-window.__displayRequests=[];window.__saved=[];window.__messages=[];const app=document.getElementById('app');app.srcdoc=${JSON.stringify(app).replace(/</g, "\\u003c")};
+window.__context=null;window.__updates=[];window.__n=0;window.__setContext=(c)=>{window.__context=c;app.contentWindow.postMessage({jsonrpc:'2.0',method:'ui/notifications/host-context-changed',params:{'openai/modelContext':c}},'*');};window.__displayRequests=[];window.__saved=[];window.__messages=[];const app=document.getElementById('app');app.srcdoc=${JSON.stringify(app).replace(/</g, "\\u003c")};
 addEventListener('message',async(e)=>{if(e.source!==app.contentWindow||!e.data||e.data.jsonrpc!=='2.0')return;const m=e.data;if(m.method==='ui/notifications/initialized'){e.source.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{screenId:${JSON.stringify(screenId)}}}},'*');return;}if(m.id===undefined||!m.method)return;
-try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26',hostCapabilities:${adapterHost === "codex" ? "{downloadFile:{},message:{text:{}}}" : "{message:{text:{}}}"},hostInfo:{name:'screens-cli',version:'1'},hostContext:{displayMode:'inline',availableDisplayModes:['inline','fullscreen']}};else if(m.method==='ui/request-display-mode'){const pressed=e.userActivation?.isActive===true;window.__displayRequests.push({mode:m.params.mode,pressed});result={mode:pressed?'fullscreen':'inline'};}else if(m.method==='ui/download-file'){window.__saved.push(m.params.contents[0].resource);result={};}else if(m.method==='ui/message'){window.__messages.push(m.params);result=window.__refuseMessages?{isError:true}:{};}else if(m.method==='tools/call')result=await __appTool(m.params.name,m.params.arguments);else throw Error('unsupported method');e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*');}catch(err){e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:String(err)}},'*');}});
+try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26',hostCapabilities:${adapterHost === "codex" ? "{downloadFile:{},message:{text:{}},updateModelContext:{text:{}},experimental:{'openai/modelContext':{},'openai/message':{}}}" : "{message:{text:{}}}"},hostInfo:{name:'screens-cli',version:'1'},hostContext:{displayMode:'inline',availableDisplayModes:['inline','fullscreen'],...(window.__context?{'openai/modelContext':window.__context}:{})}};else if(m.method==='ui/request-display-mode'){const pressed=e.userActivation?.isActive===true;window.__displayRequests.push({mode:m.params.mode,pressed});result={mode:pressed?'fullscreen':'inline'};}else if(m.method==='ui/download-file'){window.__saved.push(m.params.contents[0].resource);result={};}else if(m.method==='ui/message'){window.__messages.push(m.params);result=window.__refuseMessages?{isError:true}:{};}else if(m.method==='ui/update-model-context'&&${adapterHost === "codex"}){if(window.__refuseMessages)result={isError:true};else{window.__updates.push(m.params.content);const updateId='u'+(++window.__n);window.__setContext(m.params.content.length?{updateId,content:m.params.content.map(({_meta,...b})=>b)}:null);result={_meta:{'openai/modelContext':{updateId}}};}}else if(m.method==='tools/call')result=await __appTool(m.params.name,m.params.arguments);else throw Error('unsupported method');e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*');}catch(err){e.source.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:String(err)}},'*');}});
 </script></body></html>`;
     await page.route("https://screens.test/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: host }));
     await page.goto(`https://screens.test/s/${screenId}`);
     await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.document.querySelector("#root"));
     const appFrame = page.frames().find((f) => f !== page.mainFrame())!;
     await appFrame.waitForFunction(() => !!(window as any).__screensTest, null, { timeout: 15000 });
-    if (messagesOnly) return await verifyFrameMessages(appFrame, service, screenId, secret);
+    if (only === "messages") return await verifyFrameMessages(appFrame, service, screenId, secret);
+    if (only === "chat") return await verifyChat(page, tool, service, secret, screenId, adapterHost);
     // The host offers its large view, so the view asks for it at once. This host grants it only from a press.
     const displayRequests = () => page.evaluate(() => (window as any).__displayRequests as { mode: string; pressed: boolean }[]);
     await page.waitForFunction(() => (window as any).__displayRequests.length > 0, null, { timeout: 5000 });
@@ -120,19 +121,8 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if (savedNote?.comments[1]?.text !== "Edited through app" || savedNote.comments[1].author.kind !== "person") throw new Error("annotation edit did not commit through the app relay");
     await appFrame.getByRole("button", { name: "Close", exact: true }).click();
     if (await appFrame.locator(".screens-comments-panel").count()) throw new Error("opening a thread forced the index open");
-    // Ask agent posts one message in the host's chat. When the host refuses it, the same text goes on the clipboard.
+    // Message agent has its own probe (bridge-chat).
     await appFrame.getByRole("button", { name: "Comments", exact: true }).click();
-    const askState = (state: string) => appFrame.locator(`[data-ask-agent="${state}"]`).waitFor({ timeout: 5000 });
-    await appFrame.locator("[data-ask-agent]").click();
-    await askState("sent");
-    const messages = await page.evaluate(() => (window as any).__messages as { role: string; content: { type: string; text: string }[] }[]);
-    const asked = messages[0]?.content[0]?.text ?? "";
-    if (messages.length !== 1 || messages[0]!.role !== "user" || !asked.includes(screenId) || asked.includes("Review this spacing")) throw new Error(`Ask agent posted ${JSON.stringify(messages)}`);
-    await askState("");
-    await page.evaluate(() => { (window as any).__refuseMessages = true; });
-    await appFrame.locator("[data-ask-agent]").click();
-    await askState("copied");
-    if (await page.evaluate(() => navigator.clipboard.readText()) !== asked) throw new Error("a refused message was not copied");
     await appFrame.getByRole("button", { name: "Hide comments", exact: true }).click();
     const box = await appFrame.locator(`[data-item="${id}"] .frame-title`).boundingBox();
     if (!box) throw new Error("frame title is not visible");
@@ -295,13 +285,113 @@ try{let result;if(m.method==='ui/initialize')result={protocolVersion:'2026-01-26
     if ((await service.inspect(secret)).conns.some((c) => c.sessionId === viewSession)) throw new Error("teardown left the canvas connected");
     if (requests.length) throw new Error(`page requested local origins: ${requests.join(", ")}`);
     if ((await displayRequests()).length !== 2) throw new Error(`the view kept asking for the large view after the host granted it: ${JSON.stringify(await displayRequests())}`);
-    return { exports: true, interact: true, largeView: true, copyImage: true, copyFallback: true, askAgent: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
+    return { exports: true, interact: true, largeView: true, copyImage: true, copyFallback: true, annotations: true, focusedWheel: true, standardsMode: true, browserTabIgnored: true, libraryInput: true, draftProgress: true, leftScreen: true, libraryLinks: true, onDemandCover: true, resource: true, opened: true, viewScreen: true, live: true, pending: true, revision: after.revision, selection: true, reconnect: true, teardown: true, sandbox: "allow-scripts", fetch: "blocked", assets: true, uploadChunks, localRequests: requests.length };
   } catch (e) {
     const frame = page.frames().find((f) => f !== page.mainFrame());
     const images = await frame?.evaluate(() => [...document.querySelectorAll("[data-item]")].map((el) => { const img = el.querySelector("img"); return { id: el.getAttribute("data-item"), width: img?.naturalWidth, src: img?.currentSrc.slice(0, 30) }; })).catch(() => null);
     await page.screenshot({ path: path.join(home, "..", "evidence", "bridge-host.png") }).catch(() => {});
-    throw new Error(`${(e as Error).message}; images: ${JSON.stringify(images)}; page errors: ${errors.join(" | ")}`);
+    throw new Error(`${(e as Error).stack?.split("\n").filter((l) => !/node_modules|node:/.test(l)).slice(0, 3).join(" ")}; images: ${JSON.stringify(images)}; page errors: ${errors.join(" | ")}`);
   } finally { await context.close(); await adapter.close(); }
+}
+
+/** Message agent, in a chat with OpenAI's extensions (codex) and in one with standard messages only (claude). */
+async function verifyChat(page: Page, tool: (name: string, args: Record<string, unknown>) => Promise<unknown>, service: Service, secret: string, screenId: string, host: "claude" | "codex"): Promise<Record<string, unknown>> {
+  const frame = () => page.frames().find((f) => f !== page.mainFrame())!;
+  const check = (ok: boolean, what: string, got?: unknown) => { if (!ok) throw new Error(`${what}: ${JSON.stringify(got)}`); };
+  type Sent = { content: { text: string }[]; _meta?: { "openai/message"?: { send?: boolean } } };
+  type Block = { type: string; text: string; _meta: Record<string, unknown> };
+  const messages = () => page.evaluate(() => (window as any).__messages as unknown) as Promise<Sent[]>;
+  const updates = () => page.evaluate(() => (window as any).__updates as unknown) as Promise<Block[][]>;
+  const updated = async (n: number) => { await page.waitForFunction((k) => (window as any).__updates.length >= k, n, { timeout: 5000 }); await page.waitForTimeout(300); const all = await updates(); check(all.length === n, `expected ${n} updates`, all.length); return all[n - 1]!; };
+  const said = (state: string) => frame().locator(`[data-message-agent="${state}"]`).waitFor({ timeout: 5000 });
+  const settled = () => frame().waitForFunction(() => (window as any).__screensTest.probe(["pending"]).pending.size === 0);
+  const draft = async (x: number, y: number, text: string) => {
+    await frame().locator(".stage").focus(); await page.keyboard.press("c"); await page.mouse.click(x, y);
+    await frame().waitForFunction(() => document.activeElement?.tagName === "TEXTAREA", null, { timeout: 5000 });
+    await page.keyboard.insertText(text); await page.keyboard.press("Enter");
+  };
+  const write = async (x: number, text: string) => {
+    await draft(x, 300, text);
+    await frame().locator(".comment-row-first").filter({ hasText: text }).waitFor({ timeout: 5000 });
+    await settled(); await page.keyboard.press("v");
+    return Object.values((await service.read(screenId)).threads).find((t) => t.comments[0]!.text === text)!;
+  };
+  const press = () => frame().getByRole("button", { name: "Message agent", exact: true }).click();
+  await frame().getByRole("button", { name: "Comments", exact: true }).click();
+  const one = await write(150, "Tighten the header"), two = await write(300, "Darker button"), three = await write(450, "Shorter title");
+  await tool("add_comment", { screenId, x: 600, y: 500, text: "Which logo?" });
+  await frame().locator('[data-group="needs-reply"]').waitFor();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+
+  if (host === "claude") {
+    await press(); await said("asked");
+    const sent = await messages(), text = sent[0]?.content[0]?.text ?? "";
+    check(sent.length === 1 && sent[0]!._meta === undefined && [one, two, three].every((t) => text.includes(t.id) && text.includes(t.comments[0]!.text)) && !text.includes("Which logo?") && text.includes(screenId), "the message", sent);
+    await said("");
+    await page.evaluate(() => { (window as any).__refuseMessages = true; });
+    await press(); await said("refused");
+    check((await messages()).length === 2, "a refused message was tried again", (await messages()).length);
+    await frame().getByRole("button", { name: "Copy", exact: true }).click(); await said("copied");
+    check(await page.evaluate(() => navigator.clipboard.readText()) === text, "the copied message differs from the one refused");
+    await page.evaluate(() => { (window as any).__refuseMessages = false; });
+    await tool("add_comment", { screenId, x: 700, y: 500, text: "y" });
+    await write(800, "L".repeat(1900));
+    for (const x of [750, 850, 900, 950]) await write(x, `${x} ${"L".repeat(1900)}`);
+    await said(""); await press(); await said("asked");
+    const big = (await messages()).at(-1)!.content[0]!.text;
+    check(big.length <= 8000 && big.includes(one.id) && !big.includes("LLLL"), "a long message", big.length);
+    return { message: true, refused: true, long: true };
+  }
+
+  await press(); await said("attached");
+  let blocks = await updated(1);
+  check(blocks.length === 3 && blocks.every((b) => b.type === "text" && (b._meta["openai/group"] as { title?: string })?.title === "Comments" && !!b._meta["openai/title"]) && blocks[0]!.text.includes(one.id) && blocks[0]!.text.includes("Tighten the header"), "the attachment", blocks);
+  let drafts = await messages();
+  check(drafts.length === 1 && drafts[0]!.content[0]!.text === "Address these comments." && drafts[0]!._meta?.["openai/message"]?.send === false, "the draft", drafts);
+  await said(""); await press(); await said("attached"); await page.waitForTimeout(300);
+  check((await messages()).length === 1 && (await updates()).length === 1, "choosing it again repeated the draft", await messages());
+  // Edits, new comments and resolves reach the attachment. Moving a pin does not.
+  await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "Tighten it more", expectedText: "Tighten the header" });
+  blocks = await updated(2); check(blocks.length === 3 && blocks[0]!.text.includes("Tighten it more"), "an edit", blocks);
+  await tool("move_comment", { screenId, threadId: one.id, x: 200, y: 420 });
+  const four = await write(950, "More space");
+  blocks = await updated(3); check(blocks.length === 4, "a new comment", blocks);
+  await tool("resolve_comment", { screenId, threadId: two.id });
+  blocks = await updated(4); check(blocks.length === 3 && !JSON.stringify(blocks).includes(two.id), "a resolve", blocks);
+  // One comment removed in the chat stays out of later updates.
+  await page.evaluate((id) => { const w = window as any; w.__setContext({ updateId: "person", content: w.__context.content.filter((b: { text: string }) => !b.text.includes(id)) }); }, three.id);
+  await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "Tighten it a lot", expectedText: "Tighten it more" });
+  blocks = await updated(5); check(blocks.length === 2 && !JSON.stringify(blocks).includes(three.id) && blocks[1]!.text.includes(four.id), "a removed comment came back", blocks);
+  // The host mounts the view again: what is attached is known, and the removed comment stays out.
+  await page.evaluate(() => { const app = document.getElementById("app") as HTMLIFrameElement; app.srcdoc = app.srcdoc + " "; });
+  await page.waitForTimeout(500);
+  await frame().waitForFunction(() => !!(window as any).__screensTest, null, { timeout: 15000 });
+  await frame().getByRole("button", { name: "Comments", exact: true }).click();
+  await page.waitForTimeout(500);
+  const remounted = (await updates()).length;
+  await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "Tighten it", expectedText: "Tighten it a lot" });
+  blocks = await updated(remounted + 1); check(blocks.length === 2 && blocks[0]!.text.endsWith("Tighten it"), "the attachment after a remount", blocks);
+  // Removing everything stops the updates until the person chooses Message agent again.
+  await page.evaluate(() => (window as any).__setContext(null));
+  await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "Once more", expectedText: "Tighten it" });
+  await page.waitForTimeout(500); check((await updates()).length === remounted + 1, "a cleared attachment came back", (await updates()).length);
+  await press(); await said("attached"); await page.waitForTimeout(300);
+  blocks = (await updates()).at(-1)!; drafts = await messages();
+  check(blocks.length === 3 && drafts.length === 2, "attaching again", { blocks, drafts });
+  // A comment that did not save goes nowhere.
+  await page.evaluate(() => (window as any).__setContext(null)); await said("");
+  await service.fault(secret, { kind: "fail-commit", code: "storage", count: 1 });
+  await draft(850, 420, "Lost");
+  await frame().waitForFunction(() => (window as any).__screensTest.probe(["pending"]).pending.failed === 1, null, { timeout: 5000 });
+  await press(); await said("unsaved"); check((await messages()).length === 2, "an unsaved comment was sent", await messages());
+  // The floating message box covers the bottom of the view: the toolbar moves above it and back.
+  const toolbarBottom = async () => { const b = (await frame().locator(".screens-tools").boundingBox())!; return b.y + b.height; };
+  const occlude = (rects: object[]) => page.evaluate((r) => (document.getElementById("app") as HTMLIFrameElement).contentWindow!.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { "openai/occludingRects": r } }, "*"), rects);
+  await occlude([{ x: 320, y: 690, width: 640, height: 96 }]); await page.waitForTimeout(100);
+  check(await toolbarBottom() <= 690, "the toolbar under the message box", await toolbarBottom());
+  await occlude([]); await page.waitForTimeout(100);
+  check(await toolbarBottom() > 750, "the toolbar after the message box left", await toolbarBottom());
+  return { attached: true, draftOnce: true, current: true, removed: true, remounted: true, cleared: true, unsaved: true, occluded: true };
 }
 
 /** A host that shows the view but delivers none of its tool calls, as the Claude desktop Code tab does for servers that
