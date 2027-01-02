@@ -18,8 +18,6 @@ export class CommentChat {
   private flying: readonly CommentBlock[] | null = null;
   /** The chat showed the update on its way, so what it lacks from now on was removed. */
   private arrived = false;
-  /** The request went with this attachment. */
-  private requested = false;
   /** Comments the person removed in the chat. They stay out until the person chooses Message agent again. */
   private left = new Set<string>();
   /** The person emptied the attachment while an update was on its way. */
@@ -36,7 +34,7 @@ export class CommentChat {
   constructor(client: ScreenClient) {
     this.client = client; this.chat = client.chat;
     const kept = (this.chat?.context() ?? []).flatMap((text) => { const threadId = threadOfBlock(text, client.screenId); return threadId ? [{ threadId, text, title: "" }] : []; });
-    if (kept.length) { this.held = kept; this.requested = true; this.restored = new Set(kept.map((b) => b.threadId)); }
+    if (kept.length) { this.held = kept; this.restored = new Set(kept.map((b) => b.threadId)); }
     const offClient = client.subscribe(() => this.follow()), offChat = this.chat?.onContext((texts) => this.changedInChat(texts));
     this.off = () => { offClient(); offChat?.(); };
     this.follow();
@@ -53,7 +51,6 @@ export class CommentChat {
     if (!chat?.attaches && !chat?.messages) return await copyText(text) ? "copied" : "failed";
     if (!chat.attaches) return !await chat.send(text, chat.drafts) ? "refused" : chat.drafts ? "attached" : "asked";
     const before = this.held;
-    if (!before) this.requested = false;
     this.left.clear(); this.restored = null; this.held ??= [];
     if (!await this.queue()) {
       // Emptied by the person meanwhile, which is their choice and not a refusal.
@@ -63,9 +60,11 @@ export class CommentChat {
     }
     if (this.disposed) return "failed";
     // The chat adds the words to the draft on every call, so they go in once per attachment.
-    if (chat.drafts && !this.requested) {
-      this.requested = await chat.send(COMMENTS_REQUEST, true);
-      if (!this.requested) return "refused";
+    if (!before && chat.drafts && !await chat.send(COMMENTS_REQUEST, true)) {
+      // Comments without the request would look finished, here and after a remount, so they go too.
+      this.detach();
+      await (this.tail = this.tail.then(() => this.disposed || this.held ? false : chat.attach([])));
+      return "refused";
     }
     return "attached";
   }
@@ -115,7 +114,7 @@ export class CommentChat {
     return true;
   }
 
-  private detach() { this.held = null; this.requested = false; this.left.clear(); }
+  private detach() { this.held = null; this.left.clear(); }
 
   /** The person removed one comment, or all of them, in the chat. An echo of our own update removes nothing. */
   private changedInChat(texts: readonly string[]) {

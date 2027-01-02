@@ -378,9 +378,10 @@ async function verifyChat(page: Page, tool: (name: string, args: Record<string, 
   await press(); await said("attached"); await page.waitForTimeout(300);
   blocks = (await updates()).at(-1)!; drafts = await messages();
   check(blocks.length === 3 && drafts.length === 2, "attaching again", { blocks, drafts });
-  // The chat takes the comments but not the request: the person is told, and choosing it again asks again.
+  // The chat takes the comments but not the request: the person is told, nothing stays attached, and choosing it again sends both.
   await page.evaluate(() => { const w = window as any; w.__setContext(null); w.__refuseDrafts = true; }); await said("");
   await press(); await said("refused");
+  check((await updates()).at(-1)!.length === 0, "comments stayed attached without the request", (await updates()).at(-1));
   await page.evaluate(() => { (window as any).__refuseDrafts = false; });
   await press(); await said("attached");
   check((await messages()).length === 4, "a refused request was not tried again", await messages());
