@@ -310,7 +310,7 @@ wait dom.@C.pin=shown
 expect dom.stacks=[]
 wheel 0,90 at bg:700,500 --cmd
 wait dom.stacks=[3]
-expect dom.@A.pin=hidden
+expect dom.@A.pin=hidden dom.stacksAt=[[300,300]]
 shot as=comment-stack
 click ui:"3 comments"
 wait dom.stacks=[]

@@ -213,6 +213,7 @@ body { background: var(--window); color: var(--text); font: var(--text-md) / var
 
 /* Comment pins and area outlines live in .world. Conversations are stage-space chrome; the index is optional. */
 .screens-pin { transform-origin: 0 0; transform: scale(var(--inv)) translateY(-100%); z-index: 3; cursor: pointer; }
+.screens-pin-stack { position: absolute; }
 .screens-pin-stack:has(.comment-stack-list) { z-index: 5; }
 .screens-pin-draft { pointer-events: none; z-index: 4; }
 .screens-comment-area { position: absolute; z-index: 3; pointer-events: none; border-radius: min(25%, var(--radius-card) * var(--inv, 1)); border: calc(2px * var(--inv)) solid var(--accent); opacity: 0.55; }
