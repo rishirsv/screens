@@ -8,6 +8,7 @@ An agent adds a self-contained HTML bundle to a Screen, updates it in place, and
 - `snap-replay`: the same `opId` and payload returns the same `itemId` and revision. The same `opId` with a different payload fails.
 - `snap-update`: `update_object` keeps the item's ID, position and size, swaps `contentVersion`, and the open canvas remounts that frame.
 - `snap-patch`: attach a Media image, patch files without resending it, and keep a working copy across a restart. A full replacement still drops omitted files.
+- `snap-style`: designs link `style/style.css`. A second design reuses it by hash, and patching the file in one design restyles only that design.
 - `snap-read`: `read_object` and `get_screen` return the bundle and the item; `list_screens` and `get_screen` page with `limit` and `cursor`.
 - `snap-read-binary`: `read_object` returns binary files as size and hash unless asked, and `update_object` keeps a file by its hash.
 - `snap-image`: `add_image` adds a reference image.
@@ -81,6 +82,25 @@ inside @A text #out
 expect last=1200
 update_object itemId=@A expectedRevision=2 files=fixture:plain
 expect doc.@A.files.size=1 doc.@A.files has index.html storage.rev=doc.rev
+```
+
+```screens id=snap-style
+add_object title=First height=300 as=@A files='[{"path":"index.html","content":"<link rel=stylesheet href=style/style.css><h1 style=color:var(--brand-600)>Harbor</h1><p id=out></p><script>onload=()=>out.textContent=getComputedStyle(document.querySelector(\"h1\")).color</script>"},{"path":"style/style.css","content":"/* From src/theme.css */:root{--brand-600:#0b5d5a}"}]'
+get_screen
+expect last.items.0.files has style/style.css
+read_object itemId=@A format=manifest
+expect last.files.1.hash=e7de1590a9eae78efcdb21a516e69318ddac52abfa3df6f11c52aa2b64922ac6 last.files.1.mediaType=text/css
+add_object title=Second height=300 as=@B files='[{"path":"index.html","content":"<link rel=stylesheet href=style/style.css><h1 style=color:var(--brand-600)>Harbor</h1><p id=out></p><script>onload=()=>out.textContent=getComputedStyle(document.querySelector(\"h1\")).color</script>"},{"path":"style/style.css","hash":"e7de1590a9eae78efcdb21a516e69318ddac52abfa3df6f11c52aa2b64922ac6","mediaType":"text/css"}]'
+click @B
+inside @B text #out
+expect last="rgb(11, 93, 90)"
+update_object itemId=@A mode=patch expectedRevision=1 files='[{"path":"style/style.css","content":":root{--brand-600:#c02f1d}"}]'
+click @A
+inside @A text #out
+expect last="rgb(192, 47, 29)"
+click @B
+inside @B text #out
+expect last="rgb(11, 93, 90)"
 ```
 
 ```screens id=snap-live
