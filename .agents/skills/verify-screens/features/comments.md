@@ -35,14 +35,14 @@ A comment thread is a pin with a conversation, pinned to a snapshot or to the ca
 - `comment-scroll`: a long conversation scrolls internally without moving the camera, hides when its pin leaves view and can be located from the panel.
 - `comment-edit-conflict`: a concurrent edit is refused when the person saves stale text, keeping their proposed change recoverable.
 
-- `comment-ask-agent`: Ask agent appears in the Comments panel while a saved thread is open. In the browser it copies one request that names the Screen, ready to paste to an agent.
+- `comment-message-agent`: Message agent appears in the Comments panel while a comment is open, and not for one that waits for the person. In the browser it copies one message with the saved open comments, ready to paste to an agent. [App bridge](./app-bridge.md) covers it inside a chat.
 
 - `comment-keyboard`: closing an anchored thread returns focus to its pin, where Enter reopens it without a pointer.
 
 ## How to get to it (user POV)
 
 - Press C or choose Comment, then click the canvas or a snapshot. The composer opens beside the pin; Enter sends, Shift+Enter adds a line and Escape cancels. Drag instead of clicking to outline an area. Saved annotations show numbered pins, colored by what they wait for, and their text on hover. Click one to open the conversation in place, with replies, editing, Resolve/Reopen and deletion.
-- Comments opens the optional index on the right, initially hidden in every view. Selecting a row opens the anchored conversation. It groups threads under Needs your reply, Open and Done, to check, and its Resolved tab shows the closed ones. Ask agent hands every open comment to the agent: it posts the request in the chat that shows the canvas, or copies it when there is none. In Present the index follows the current slide and expands read-only conversations; pins stay hidden.
+- Comments opens the optional index on the right, initially hidden in every view. Selecting a row opens the anchored conversation. It groups threads under Needs your reply, Open and Done, to check, and its Resolved tab shows the closed ones. Message agent puts the open comments in the message box of the chat that shows the canvas, or copies them when there is none. In Present the index follows the current slide and expands read-only conversations; pins stay hidden.
 
 ## Driving it with screens-cli
 
@@ -593,20 +593,26 @@ key Escape
 expect dom.card=null
 ```
 
-```screens id=comment-ask-agent
+```screens id=comment-message-agent
 click ui:Comments
-add_comment x=150 y=300 text="Tighten the header" as=@T
+add_comment x=450 y=300 text="Which logo?" as=@Q
+wait dom.commentGroups.needs-reply=[@Q]
+expect dom.messageAgent=null
+tool comment
+click bg:150,300
+type Tighten the header
+key Enter as=@T
+tool move
 mark
-click ui:"Ask agent"
-wait dom.panel=[@T]
+click ui:"Message agent"
+wait dom.messageAgent=copied
 click @T
 key Mod+v
-expect dom.commentValue has "Address the open comments on my Screen" dom.commentValue has @S doc.rev=+0
-shot as=ask-agent-open
+expect dom.commentValue has "Address these comments on my Screen" dom.commentValue has @S dom.commentValue has @T dom.commentValue has "Me: Tighten the header" doc.rev=+0
+shot as=message-agent
 key Escape
 resolve_comment threadId=@T
-wait dom.commentGroups.done=[@T]
-shot as=ask-agent-none
+wait dom.commentGroups.done=[@T] dom.messageAgent=null
 ```
 
 ## Gotchas

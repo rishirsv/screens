@@ -211,6 +211,7 @@ export function installTestHook(rt: CanvasRuntime): void {
           d.commentGroups = Object.fromEntries([...document.querySelectorAll<HTMLElement>(".screens-comments-panel [data-group]")].map((g) => [g.dataset.group!, [...g.querySelectorAll<HTMLElement>("[data-thread-row]")].map((r) => r.dataset.threadRow)]));
           d.commentCount = document.querySelector(".screens-comments-toggle")?.textContent ?? null;
           d.commentDot = document.querySelector<HTMLElement>(".screens-comments-toggle .comment-dot")?.dataset.status ?? null;
+          d.messageAgent = document.querySelector<HTMLElement>("[data-message-agent]")?.dataset.messageAgent ?? null;
           d.card = card?.dataset.threadCard ?? null;
           d.composer = active instanceof HTMLTextAreaElement ? active.getAttribute("aria-label") : null;
           // The layers inspector in focus mode: rows in order (pids), their labels, which are hidden or pending, and the details.

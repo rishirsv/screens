@@ -8,7 +8,9 @@ A stand-in host relays MCP Apps messages to the real adapter while the canvas ru
 
 - Both: Copy as image gets a design’s 2x PNG through the relay and puts it on the clipboard. When the host refuses the clipboard, the view hands it the same PNG as a file (`bridge-live`), or reports the failure when the host saves no files (`bridge-claude`).
 
-- Both: Ask agent in the Comments panel posts one message in the host’s chat that names the Screen. When the host refuses it, the same text goes on the clipboard.
+- `bridge-chat`: in a chat with OpenAI's extensions, Message agent attaches the saved open comments and adds the request to the draft once, without sending. Later edits, new comments and resolves replace the attachment. A comment the person removes in the chat stays out, also after a remount, and removing them all stops the updates. An unsaved comment goes nowhere. Leaving the Screen stops everything still waiting to go to the chat. The bottom controls stay above a floating message box.
+
+- `bridge-chat-claude`: in a chat with standard messages only, Message agent sends one message with the comments in its text, at most 8,000 characters, and never says it was sent. After a refusal it does not try again and offers Copy.
 
 - Both: when the host offers its large view, the view asks for it on load. If the host refuses because no click or key press came with the request, the view asks once more on the first press, with the press stamp. It stops asking once the host grants the view.
 
@@ -28,12 +30,22 @@ A stand-in host relays MCP Apps messages to the real adapter while the canvas ru
 
 ```screens id=bridge-live
 probe bridge
-expect last.exports=true last.interact=true last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.annotations=true last.focusedWheel=true last.standardsMode=true last.browserTabIgnored=true last.libraryInput=true last.draftProgress=true last.leftScreen=true last.libraryLinks=true last.onDemandCover=true last.resource=true last.opened=true last.viewScreen=true last.live=true last.pending=true last.selection=true last.reconnect=true last.teardown=true last.sandbox=allow-scripts last.fetch=blocked last.assets=true last.localRequests=0 last.uploadChunks>1
+expect last.exports=true last.interact=true last.largeView=true last.copyImage=true last.copyFallback=true last.annotations=true last.focusedWheel=true last.standardsMode=true last.browserTabIgnored=true last.libraryInput=true last.draftProgress=true last.leftScreen=true last.libraryLinks=true last.onDemandCover=true last.resource=true last.opened=true last.viewScreen=true last.live=true last.pending=true last.selection=true last.reconnect=true last.teardown=true last.sandbox=allow-scripts last.fetch=blocked last.assets=true last.localRequests=0 last.uploadChunks>1
 ```
 
 ```screens id=bridge-claude
 probe bridge-claude
-expect last.exports=true last.interact=true last.largeView=true last.copyImage=true last.copyFallback=true last.askAgent=true last.resource=true last.libraryInput=true last.annotations=true last.browserTabIgnored=true last.live=true last.teardown=true last.localRequests=0
+expect last.exports=true last.interact=true last.largeView=true last.copyImage=true last.copyFallback=true last.resource=true last.libraryInput=true last.annotations=true last.browserTabIgnored=true last.live=true last.teardown=true last.localRequests=0
+```
+
+```screens id=bridge-chat
+probe bridge-chat
+expect last.attached=true last.draftOnce=true last.current=true last.removed=true last.remounted=true last.cleared=true last.unsaved=true last.occluded=true last.left=true
+```
+
+```screens id=bridge-chat-claude
+probe bridge-chat-claude
+expect last.message=true last.refused=true last.long=true
 ```
 
 ```screens id=bridge-no-relay

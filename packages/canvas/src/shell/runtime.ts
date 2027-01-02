@@ -13,6 +13,7 @@ import { anchorOf } from "./presence.ts";
 import { imageDataUrl } from "./content.tsx";
 import { opening } from "./opening.ts";
 import { Interact } from "./interact.ts";
+import { CommentChat } from "./chat.ts";
 
 export type LoadState = "loading" | "ready" | "failed";
 
@@ -81,6 +82,8 @@ export class CanvasRuntime {
   private savedKeys = new Map<ItemId, string>();
   /** What the person is trying in each design. */
   readonly interact: Interact;
+  /** The open comments in the chat that shows this view. */
+  readonly chat: CommentChat;
   /** Pages of the versions being compared. They belong to no object frame. */
   private tileWindows = new WeakMap<Window, { key: number; gen: number }>();
   /** Dropped or pasted image bytes and a local preview URL, by hash, until the op naming them settles. */
@@ -119,6 +122,7 @@ export class CanvasRuntime {
     this.interact = new Interact({ view: () => this.view, saved: (id) => snapshot(id)?.saved, contentVersion: (id) => snapshot(id)?.contentVersion ?? null,
       post: (id, msg) => this.toPage(id, msg as Record<string, unknown>), submit: async (op) => (await client.submit(op).settled()).status === "committed",
       remount: (id) => this.remount(id), changed: () => this.publishSoon() });
+    this.chat = new CommentChat(client);
     this.unsubClient = client.subscribe(() => this.onClient());
     this.unsubView = client.onViewCommand((cmd) => this.dispatch({ type: "view-command", cmd: cmd as ViewCommand, now: Date.now() }));
     addEventListener("message", this.onMessage);
@@ -231,7 +235,7 @@ export class CanvasRuntime {
   }
 
   dispose() {
-    this.disposed = true; this.interact.dispose();
+    this.disposed = true; this.interact.dispose(); this.chat.dispose();
     if (this.contextTimer) clearTimeout(this.contextTimer);
     if (this.liveTimer) clearTimeout(this.liveTimer);
     this.liveTimer = null; this.liveRetryAt = null;

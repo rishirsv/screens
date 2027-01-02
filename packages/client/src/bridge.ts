@@ -1,6 +1,6 @@
 // MCP Apps 2026-01-26: the page talks only to its host, never to the service origin.
 import type { ClientMessage, ServerMessage } from "@screens/protocol";
-import type { RequestBody, ServiceTransport } from "./index.ts";
+import type { HostChat, RequestBody, ServiceTransport } from "./index.ts";
 import { openingRequest, setOpeningTraceSink } from "./diagnostics.ts";
 
 /** The host shows this view but cannot relay its tool calls to Screens. The page offers the local browser canvas instead. */
@@ -27,6 +27,17 @@ function canvasUrlOf(result: unknown): string | null {
 const DOWNLOAD_TYPES: Readonly<Record<string, string>> = { png: "image/png", html: "text/html", pdf: "application/pdf", zip: "application/zip" };
 
 interface DisplayContext { displayMode?: string; availableDisplayModes?: string[] }
+/** OpenAI's extensions to the host context. Other hosts leave them out. */
+interface HostContext extends DisplayContext {
+  "openai/modelContext"?: { content?: { type?: string; text?: string }[] } | null;
+  "openai/occludingRects"?: { x: number; y: number; width: number; height: number }[];
+}
+
+/** Keeps the canvas's bottom controls above a message box that floats over the view. */
+function clearOf(rects: HostContext["openai/occludingRects"]) {
+  const tops = (rects ?? []).filter((r) => r.width > 0 && r.height > 0 && r.y > innerHeight / 2).map((r) => r.y);
+  document.documentElement.style.setProperty("--composer-inset", `${tops.length ? Math.max(0, innerHeight - Math.min(...tops)) : 0}px`);
+}
 
 /** A canvas needs more room than a chat row. When the host offers its large view (Claude's side pane, Codex's sidebar
  *  or thread tab), every new view asks for it, so it also comes back there after the host remounts it. A host that
@@ -49,7 +60,16 @@ function preferLargeView(context: DisplayContext | undefined, request: () => Pro
 export async function connectAppTransport(): Promise<ServiceTransport> {
   const session = crypto.randomUUID();
   let next = 0, closed = false, ending = false, connected = false, cursor = 0, sessionId = "";
-  let canvasUrl: string | null = null, hostSaves = false, hostMessages = false;
+  let canvasUrl: string | null = null, hostSaves = false, attaches = false, drafts = false, messages = false;
+  let attached: readonly string[] = [];
+  const contexts = new Set<(texts: readonly string[]) => void>();
+  const applyContext = (c: HostContext | undefined) => {
+    if (!c) return;
+    if ("openai/occludingRects" in c) clearOf(c["openai/occludingRects"]);
+    if (!("openai/modelContext" in c)) return;
+    attached = (c["openai/modelContext"]?.content ?? []).flatMap((b) => (b.type === "text" && typeof b.text === "string" ? [b.text] : []));
+    for (const cb of contexts) cb(attached);
+  };
   const urlWaiters = new Set<() => void>();
   const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   const events = new Set<(m: ServerMessage) => void>();
@@ -69,7 +89,8 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
       else if (e.data.method === "ui/notifications/tool-input") {
         const id = e.data.params?.arguments?.screenId;
         dispatchEvent(new CustomEvent("screens:open-screen", { detail: typeof id === "string" ? id : null }));
-      } else if (e.data.method === "ui/notifications/tool-result") {
+      } else if (e.data.method === "ui/notifications/host-context-changed") applyContext(e.data.params);
+      else if (e.data.method === "ui/notifications/tool-result") {
         const url = canvasUrlOf(e.data.params);
         if (url) { canvasUrl = url; for (const wake of urlWaiters) wake(); }
       }
@@ -99,10 +120,14 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
     setOpeningTraceSink(async (trace) => { await call("_screens_opening_trace", { trace }); });
   }
   try {
-    const init = await openingRequest("app.initialize", () => rpc("ui/initialize", { appInfo: { name: "Screens", version: "0.1.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" })) as { protocolVersion?: string; hostContext?: DisplayContext; hostCapabilities?: { downloadFile?: object; message?: object } };
+    const init = await openingRequest("app.initialize", () => rpc("ui/initialize", { appInfo: { name: "Screens", version: "0.1.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" })) as { protocolVersion?: string; hostContext?: HostContext; hostCapabilities?: { downloadFile?: object; message?: object; updateModelContext?: object; experimental?: Record<string, unknown> } };
     if (init.protocolVersion !== "2026-01-26") throw new Error("Unsupported MCP Apps protocol");
     hostSaves = !!init.hostCapabilities?.downloadFile;
-    hostMessages = !!init.hostCapabilities?.message;
+    const can = init.hostCapabilities;
+    messages = !!can?.message;
+    attaches = !!can?.updateModelContext && !!can.experimental?.["openai/modelContext"];
+    drafts = messages && !!can?.experimental?.["openai/message"];
+    applyContext(init.hostContext);
     parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
     preferLargeView(init.hostContext, () => rpc("ui/request-display-mode", { mode: "fullscreen" }));
   } catch (e) { removeEventListener("message", onMessage); throw e; }
@@ -150,6 +175,18 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
   };
   void poll();
   const b64 = (bytes: Uint8Array) => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
+  const accepted = async (method: string, params: object) => { try { return !((await rpc(method, params)) as { isError?: boolean } | undefined)?.isError; } catch { return false; } };
+  const chat = (): HostChat => ({
+    attaches, drafts, messages,
+    send: (text, draft) => accepted("ui/message", { role: "user", content: [{ type: "text", text }], ...(draft ? { _meta: { "openai/message": { send: false } } } : {}) }),
+    attach: async (blocks) => {
+      const ok = await accepted("ui/update-model-context", { content: blocks.map((b) => ({ type: "text", text: b.text, _meta: { "openai/group": { title: b.group }, "openai/title": b.title } })) });
+      if (ok) attached = blocks.map((b) => b.text);
+      return ok;
+    },
+    context: () => attached,
+    onContext: (cb) => { contexts.add(cb); return () => { contexts.delete(cb); }; },
+  });
   function stop() {
     closed = true; connected = false; removeEventListener("message", onMessage);
     for (const w of waiting.values()) w.reject(new Error("connection lost")); waiting.clear();
@@ -166,10 +203,7 @@ export async function connectAppTransport(): Promise<ServiceTransport> {
       const r = await rpc("ui/download-file", { contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: DOWNLOAD_TYPES[name.split(".").pop()!] ?? "application/octet-stream", blob: typeof file === "string" ? file : b64(file) } }] }) as { isError?: boolean } | undefined;
       return !r?.isError;
     } : null,
-    sendMessage: async (text) => {
-      if (!hostMessages) return false;
-      try { return !((await rpc("ui/message", { role: "user", content: [{ type: "text", text }] })) as { isError?: boolean } | undefined)?.isError; } catch { return false; }
-    },
+    chat: chat(),
     onEvent: (cb) => { events.add(cb); return () => events.delete(cb); },
     onConnection: (cb) => { connections.add(cb); return () => connections.delete(cb); },
     close: () => { void call("_screens_call", { kind: "close" }).catch(() => {}); stop(); },

@@ -444,12 +444,12 @@ export class Driver {
         if (s.suite === "frame-messages") {
           if (!this.screen) throw new StepError("open a Screen before the frame message probe");
           const browser = await verifyFrameMessages(this.view("v1").page.mainFrame(), this.observer, this.screen, this.devSecret);
-          const app = await verifyBridge(this.browser, this.spec.home, this.screen, this.observer, this.devSecret, [this.reg.canvasOrigin, this.reg.frameOrigin], true);
+          const app = await verifyBridge(this.browser, this.spec.home, this.screen, this.observer, this.devSecret, [this.reg.canvasOrigin, this.reg.frameOrigin], "messages");
           return { text: `probe frame-messages ${JSON.stringify({ browser, app })}`, data: { browser, app } };
         }
-        if (s.suite === "bridge" || s.suite === "bridge-claude") {
+        if (s.suite === "bridge" || s.suite === "bridge-claude" || s.suite === "bridge-chat" || s.suite === "bridge-chat-claude") {
           if (!this.screen) throw new StepError("open a Screen before the bridge probe");
-          const data = await verifyBridge(this.browser, this.spec.home, this.screen, this.observer, this.devSecret, [this.reg.canvasOrigin, this.reg.frameOrigin], false, s.suite === "bridge-claude" ? "claude" : "codex");
+          const data = await verifyBridge(this.browser, this.spec.home, this.screen, this.observer, this.devSecret, [this.reg.canvasOrigin, this.reg.frameOrigin], s.suite.startsWith("bridge-chat") ? "chat" : null, s.suite.endsWith("claude") ? "claude" : "codex");
           return { text: `probe ${s.suite} ${JSON.stringify(data)}`, data };
         }
         if (s.suite === "bridge-no-relay") {

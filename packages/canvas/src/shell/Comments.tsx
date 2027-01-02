@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { threadArea, threadPoint, threadStatus, type Author, type Rect, type SavedControls, type ThreadStatus } from "@screens/core";
 import { isUnsaved, panelThreads, presentThread, renderDocOf, stackPins, type BaseDoc, type Command, type DisplayThread, type PinTip, type ViewState } from "../engine/index.ts";
 import type { CanvasRuntime } from "./runtime.ts";
-import { copyText } from "./CopyPrompt.tsx";
+import type { ChatResult } from "./chat.ts";
 import { Icon } from "./icons.tsx";
 
 const authorName = (a: Author) => a.kind === "agent" ? a.name.charAt(0).toUpperCase() + a.name.slice(1) : "You";
@@ -316,24 +316,33 @@ function showView(rt: CanvasRuntime, itemId: string, view: SavedControls) {
   rt.interact.show(itemId, view);
 }
 
-/** Hands every open comment to the agent: posts the request in the chat that embeds this view, or copies it to paste.
- *  The agent reads the comments itself, so the request names the Screen and never quotes them. */
-function AskAgent({ rt, title }: { rt: CanvasRuntime; title: string }) {
-  const [state, setState] = useState<"asking" | "sent" | "copied" | "failed" | null>(null);
+const CHAT_SAID: Readonly<Record<ChatResult | "unsaved", string>> = { attached: "Added to your message", asked: "Check your chat", refused: "The chat didn’t take it", copied: "Copied. Paste it to your agent.", failed: "Couldn’t copy", unsaved: "Save your comments first" };
+
+/** Hands the open comments to the agent's chat, or copies them where there is none. The person sends the message. */
+function MessageAgent({ rt, doc }: { rt: CanvasRuntime; doc: BaseDoc }) {
+  const [said, setSaid] = useState<ChatResult | "unsaved" | null>(null), [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (!state || state === "asking") return;
-    const timer = setTimeout(() => setState(null), 2000);
+    // A refusal stays, with Copy beside it, until the person does something about it.
+    if (!said || said === "refused") return;
+    const timer = setTimeout(() => setSaid(null), 2500);
     return () => clearTimeout(timer);
-  }, [state]);
-  const ask = async () => {
-    if (state === "asking") return;
-    setState("asking");
-    const text = `Address the open comments on my Screen “${title}” (${rt.client.screenId}) in Screens. Make the change each one asks for, reply with what you did, then resolve it. If one is unclear, reply with your question and leave it open.`;
-    setState(await rt.client.sendMessage(text) ? "sent" : await copyText(text) ? "copied" : "failed");
+  }, [said]);
+  const failed = doc.threads.some((t) => t.sync === "failed" || t.comments.some((c) => c.sync === "failed"));
+  const saving = doc.threads.some((t) => (t.sync !== "committed" && t.sync !== "failed") || t.comments.some((c) => c.sync !== "committed" && c.sync !== "failed"));
+  const run = async (act: () => Promise<ChatResult | null>) => {
+    if (busy) return;
+    if (failed) { setSaid("unsaved"); return; }
+    setBusy(true);
+    try { setSaid(await act()); } finally { setBusy(false); }
   };
-  return <button type="button" className="button small" data-ask-agent={state ?? ""} title="Ask your agent to address the open comments" onClick={() => void ask()}>
-    <span aria-live="polite">{state === "sent" ? "Sent" : state === "copied" ? "Copied. Paste it to your agent." : state === "failed" ? "Couldn’t copy" : "Ask agent"}</span>
-  </button>;
+  return <div className="screens-comments-foot" data-message-agent={said ?? ""}>
+    {said === "refused" && <span className="screens-muted">{CHAT_SAID.refused}</span>}
+    <div className="screens-comments-send">
+      <button type="button" className="button small" disabled={saving} title="Put your open comments in a message to your agent" onClick={() => void run(() => rt.chat.press())}>
+        <span aria-live="polite">{said && said !== "refused" ? CHAT_SAID[said] : "Message agent"}</span></button>
+      {said === "refused" && <button type="button" className="button small" onClick={() => void run(() => rt.chat.copy())}>Copy</button>}
+    </div>
+  </div>;
 }
 
 /** One comment in the list: what it asks for, where it is, and the latest reply. */
@@ -379,7 +388,7 @@ export function CommentsPanel({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseD
         </section>;
       })}
     </div>
-    {!present && !closed && doc.threads.some((t) => !t.resolved && !isUnsaved(t)) && <div className="screens-comments-foot"><AskAgent rt={rt} title={doc.title} /></div>}
+    {!present && !closed && doc.threads.some((t) => threadStatus(t) === "open") && <MessageAgent rt={rt} doc={doc} />}
   </div>;
 }
 
