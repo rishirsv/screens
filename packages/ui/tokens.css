@@ -42,6 +42,10 @@
   --danger: #ff6b6b;
   --danger-text: #c42b2b; /* derived: #ff6b6b fails contrast as text on light surfaces */
   --live: oklch(50% 0.14 150);
+  /* Comments: an agent is waiting for an answer, or finished and waits for a check. Same in both themes. (derived) */
+  --comment-reply: var(--palette-orange);
+  --on-comment-reply: #0e0e18;
+  --comment-done: oklch(50% 0.14 150);
   --checker: #e4e4e8; /* derived */
   --present-stage: #000000; /* derived: a slide is shown on black, as in presentation tools */
 

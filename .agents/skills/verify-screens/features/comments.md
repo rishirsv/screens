@@ -10,9 +10,14 @@ A comment thread is a pin with a conversation, pinned to a snapshot or to the ca
 - `comment-item`: a click on a snapshot pins the thread to it, at the point as fractions of its width and height.
 - `comment-anchor`: the pin follows the snapshot through a move, a proportional resize and a content update, on the canvas and in `list_comments`.
 - `comment-pin-drag`: dragging a pin 4 px or more moves it onto the canvas or onto a snapshot. A shorter press opens or closes it. Escape during a drag puts it back.
-- `comment-thread`: reply, resolve (hides the pin and closes the card), the Resolved filter, reopen from the panel, delete a reply, and delete the thread through its first comment.
+- `comment-thread`: reply, resolve (hides the pin and closes the card), the Resolved tab, reopen from the panel, delete a reply, and delete the thread through its first comment.
 - `comment-cascade`: removing a snapshot removes its threads, and undo restores them with every reply.
 - `comment-undo`: undo of a pin move still applies after the agent replied; undo of a thread someone has replied to is refused.
+- `comment-numbers`: a deleted thread's number is not reused, the others keep theirs, and undo brings it back with its own. A restart keeps them.
+- `comment-done`: an agent's reply asks for the person's reply, its resolve keeps the pin in green under "Done, to check", and Clear moves every done thread to Resolved in one undo step. All of it survives a restart.
+- `comment-reply-reopens`: the person's reply to a done or resolved thread reopens it in the same commit, and the panel returns to Open.
+- `comment-stack`: pins that overlap at the current zoom show as one pin with their count. A press zooms in until they part, or lists them when they share a spot.
+- `comment-step`: N and Shift+N open each thread in the panel's order without taking the keyboard from the canvas.
 - `comment-live`: agent comments, replies and resolves appear on an open canvas without a reload, and canvas comments are readable through MCP. `get_view` lists open threads in view and the thread the person has open.
 - `comment-failed`: a reply whose save fails stays visible as failed with a toast, and Retry saves it.
 - `comment-replay`: the same `opId` returns the original result and changes nothing.
@@ -36,8 +41,8 @@ A comment thread is a pin with a conversation, pinned to a snapshot or to the ca
 
 ## How to get to it (user POV)
 
-- Press C or choose Comment, then click the canvas or a snapshot. The composer opens beside the pin; Enter sends, Shift+Enter adds a line and Escape cancels. Drag instead of clicking to outline an area. Saved annotations show numbered pins and compact text bubbles. Click one to open the conversation in place, with replies, editing, Resolve/Reopen and deletion.
-- Comments opens the optional index on the right, initially hidden in every view. Selecting a row opens the anchored conversation. Its Resolved checkbox shows resolved threads. Ask agent hands every open comment to the agent: it posts the request in the chat that shows the canvas, or copies it when there is none. In Present the index follows the current slide and expands read-only conversations; pins stay hidden.
+- Press C or choose Comment, then click the canvas or a snapshot. The composer opens beside the pin; Enter sends, Shift+Enter adds a line and Escape cancels. Drag instead of clicking to outline an area. Saved annotations show numbered pins, colored by what they wait for, and their text on hover. Click one to open the conversation in place, with replies, editing, Resolve/Reopen and deletion.
+- Comments opens the optional index on the right, initially hidden in every view. Selecting a row opens the anchored conversation. It groups threads under Needs your reply, Open and Done, to check, and its Resolved tab shows the closed ones. Ask agent hands every open comment to the agent: it posts the request in the chat that shows the canvas, or copies it when there is none. In Present the index follows the current slide and expands read-only conversations; pins stay hidden.
 
 ## Driving it with screens-cli
 
@@ -174,7 +179,7 @@ click ui:Resolved
 expect view.comment.showResolved=true dom.@T.pin=shown dom.panel=[@T]
 click @T.row
 click ui:Reopen
-expect doc.@T.resolved=false dom.card=@T
+expect doc.@T.resolved=false dom.card=@T view.comment.showResolved=false
 click @c
 expect doc.@T.comments=1
 click ui:"Delete thread"
@@ -217,6 +222,128 @@ undo
 expect doc.@T.comments=2 dom.toast="Can't undo: it changed since"
 ```
 
+```screens id=comment-numbers
+tool comment
+click bg:150,200
+type One
+key Enter as=@A
+click bg:350,200
+type Two
+key Enter as=@B
+click bg:550,200
+type Three
+key Enter as=@C
+tool move
+click @B
+click ui:"Delete thread"
+click ui:"Delete thread"
+expect doc.threads.size=2 doc.@A.number=1 doc.@C.number=3 dom.@C.number=3
+add_comment x=750 y=200 text=Four as=@D
+expect doc.@D.number=4 last.current.thread.number=4
+service restart
+wait dom.@D.number=4
+expect doc.@C.number=3 dom.@A.number=1
+```
+
+```screens id=comment-done
+tool comment
+click bg:150,200
+type Tighten the header
+key Enter as=@A
+click bg:350,200
+type Darker button
+key Enter as=@B
+click bg:550,200
+type Which logo?
+key Enter as=@C
+tool move
+click ui:Comments
+expect dom.commentGroups.open=[@C,@B,@A] dom.commentCount=3 dom.commentDot=null
+reply_comment threadId=@C text="Light or dark?"
+reply_comment threadId=@A text="Header is now 48 px"
+resolve_comment threadId=@A
+resolve_comment threadId=@B
+wait dom.commentGroups.done=[@B,@A] dom.commentGroups.needs-reply=[@C]
+expect dom.@A.pin=shown dom.@A.status=done dom.@C.status=needs-reply dom.commentCount=1 dom.commentDot=needs-reply
+shot as=comment-groups
+service restart
+wait dom.commentGroups.done=[@B,@A]
+mark
+click ui:Clear
+expect doc.rev=+1 doc.@A.status=resolved doc.@B.status=resolved doc.@A.resolvedBy=agent dom.@A.pin=hidden dom.panel=[@C]
+undo
+expect doc.@A.status=done doc.@B.status=done dom.@A.pin=shown
+list_comments
+expect last.threads.2.status=done last.threads.2.resolvedBy.kind=agent
+```
+
+```screens id=comment-reply-reopens
+tool comment
+click bg:150,200
+type Tighten the header
+key Enter as=@A
+tool move
+resolve_comment threadId=@A
+wait dom.@A.status=done
+click @A
+type Not quite
+key Enter
+expect doc.@A.status=open doc.@A.resolvedBy=null dom.@A.status=open dom.card=@A
+click ui:Resolve
+expect doc.@A.status=resolved dom.@A.pin=hidden
+click ui:Comments
+click ui:Resolved
+click @A.row
+type One more thing
+key Enter
+expect doc.@A.status=open view.comment.showResolved=false dom.@A.pin=shown
+key Escape
+undo
+expect doc.@A.status=resolved doc.@A.comments=2
+```
+
+```screens id=comment-stack
+add_comment x=300 y=300 text=One as=@A
+add_comment x=340 y=300 text=Two as=@B
+add_comment x=320 y=340 text=Three as=@C
+wait dom.@C.pin=shown
+expect dom.stacks=[]
+wheel 0,90 at bg:700,500 --cmd
+wait dom.stacks=[3]
+expect dom.@A.pin=hidden
+shot as=comment-stack
+click ui:"3 comments"
+wait dom.stacks=[]
+expect dom.@A.pin=shown dom.@B.pin=shown dom.@C.pin=shown
+move_comment threadId=@B x=300 y=300
+wait dom.stacks=[2]
+click ui:"2 comments"
+shot as=comment-stack-list
+click ui:"Open comment 2"
+expect dom.card=@B dom.stacks=[]
+```
+
+```screens id=comment-step
+add_comment x=150 y=200 text=One as=@A
+add_comment x=450 y=200 text=Two as=@B
+add_comment x=2500 y=1500 text=Three as=@C
+resolve_comment threadId=@B
+wait dom.@B.status=done
+key n
+expect dom.card=@C dom.composer=null dom.popover.visible=true
+key n
+expect dom.card=@A
+key n
+expect dom.card=@B
+key n
+expect dom.card=@C
+key Shift+N
+expect dom.card=@B doc.@A.comments=1
+click ui:Reply
+type n
+expect dom.card=@B dom.commentValue=n
+```
+
 ```screens id=comment-live
 add_object title=A files=fixture:plain x=0 y=0 width=400 height=300 as=@A
 add_comment itemId=@A x=40 y=40 text="From the agent" as=@T
@@ -232,9 +359,10 @@ wait dom.@r.rendered=true
 get_view
 expect last.open=true last.view.activeThread=@T last.comments.0.threadId=@T
 resolve_comment threadId=@T
-wait dom.@T.pin=hidden dom.card=null
+wait dom.@T.status=done
+expect dom.@T.pin=shown dom.card=@T
 resolve_comment threadId=@T resolved=false
-wait dom.@T.pin=shown
+wait dom.@T.status=needs-reply
 move_comment threadId=@T x=700 y=40
 wait dom.@T.at=[700,40]
 expect doc.@T.anchor=world
@@ -469,7 +597,7 @@ expect dom.commentValue has "Address the open comments on my Screen" dom.comment
 shot as=ask-agent-open
 key Escape
 resolve_comment threadId=@T
-wait dom.panel=[]
+wait dom.commentGroups.done=[@T]
 shot as=ask-agent-none
 ```
 
@@ -478,6 +606,7 @@ shot as=ask-agent-none
 - `@T` is a thread's pin, `@T.row` its panel row (when the Comments index is open), and `@c` a comment's Delete button in the open card. `as=` on a person step binds the thread or comment the step created.
 - screens-cli cannot raise a real `pointercancel`. `cancel` sends Escape, which runs the same cancel path in the reducer.
 - A reply box is disabled until its thread is saved, so a reply can never land before its thread.
-- The Resolved filter applies to pins and to the panel. Resolving closes the card.
+- The Open and Resolved tabs apply to pins and to the panel. The person resolving closes the card; an agent resolving leaves it open.
+- A stacked pin hides the pins in it, so zoom in or use `@T.row` to reach one. The open pin and one being dragged never stack.
 - Unsent text is cached per draft, reply or edited comment in the view's runtime, independently of mounted textareas. View state holds positions, the active thread, edit target, panel visibility, filter and whether the person is composing.
 - Agent comments use the active presence lane's name, with "Agent" as the fallback.

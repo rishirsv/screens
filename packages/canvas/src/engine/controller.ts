@@ -2,13 +2,14 @@
 // step(view, input, baseDoc, env) → { state, effects }. No DOM, no timers, no transport.
 // CanvasInput is JSON-serializable, so a recorded input stream replays exactly (replay()).
 
-import { areaAt, COPY_GAP, pageRect, positionAt, reorderedZ, threadPoint, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type PasteTarget, type Point, type Rect, type ScreenId, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition, type TriedView } from "@screens/core";
+import { areaAt, COPY_GAP, pageRect, positionAt, reorderedZ, threadPoint, threadStatus, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type PasteTarget, type Point, type Rect, type ScreenId, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition, type TriedView } from "@screens/core";
 import { FOCUS_ANIM_MS, ZOOM_STEP_IN, ZOOM_STEP_OUT, WHEEL_ZOOM_K, clampZoom, fitAll, fitItem, focusEase, lerpCamera, pan, screenToWorld, viewportWorldRect, zoomAround, type Camera, type Size } from "./camera.ts";
 import { boundsOf, freeRight, intersects, normalizedRect, topItemAt } from "./geometry.ts";
 import { SNAP_SCREEN_PX, snapLead, type Guide } from "./snap.ts";
 import { groupBox, keepsAspect, resizeRect, scaleRect, type Handle, type SizeLimits } from "./resize.ts";
 import { TOOLS, defaultInk, type PencilSize, type ToolId } from "./tools.ts";
 import { round2 } from "./stroke.ts";
+import { spreadZoom } from "./pins.ts";
 import { isUnsaved, type BaseDoc, type DisplayItem, type DisplayThread } from "./display.ts";
 import { gridColumns, PRESENT_KEYS, SCROLL, fitExact, fitTop, gridRect, policyOf, scrollRect, shownDocOf, slotAmong, type PagesState, type PagesView } from "./pages.ts";
 
@@ -71,6 +72,8 @@ export interface CommentSession {
   /** An unfinished new annotation temporarily set aside while another thread is inspected. */
   readonly parkedDraft: CommentDraft | null;
   readonly expanded: boolean;
+  /** Opened with N, so the keys stay with the canvas and N goes on to the next one. */
+  readonly quiet: boolean;
   readonly panelOpen: boolean;
   readonly editingCommentId: CommentId | null;
   readonly composing: boolean;
@@ -172,6 +175,12 @@ export type Command =
   /** Panel row or card Close (null). */
   | { readonly kind: "open-thread"; readonly threadId: ThreadId | null }
   | { readonly kind: "resolve-thread"; readonly threadId: ThreadId; readonly resolved: boolean }
+  /** Clear: the person has checked what the agent resolved. */
+  | { readonly kind: "check-threads"; readonly threadIds: readonly ThreadId[] }
+  /** N and Shift+N: opens the next or previous comment in the order of the Comments list. */
+  | { readonly kind: "step-thread"; readonly back: boolean }
+  /** A press on a stacked pin: zooms in until its pins stand apart. */
+  | { readonly kind: "spread-threads"; readonly threadIds: readonly ThreadId[] }
   | { readonly kind: "delete-comment"; readonly threadId: ThreadId; readonly commentId: CommentId }
   | { readonly kind: "comment-filter"; readonly showResolved: boolean }
   | { readonly kind: "comments-panel"; readonly open: boolean }
@@ -229,7 +238,7 @@ export function initialViewState(o: { viewport: Size; pointer: "fine" | "coarse"
     viewport: o.viewport, pointer: o.pointer, dpr: o.dpr, theme: o.theme, camera: { x: 0, y: 0, z: 1 }, autoFit: true, moving: false, animation: null,
     focus: { mode: "none" }, tool: "move", holdPanning: false, pencil: { color: defaultInk(o.theme), size: 6 },
     selection: { kind: "items", ids: [] }, interacting: null, gesture: null, wheel: { dx: 0, dy: 0, zoom: 0, anchor: { x: 0, y: 0 }, scheduled: false },
-    editing: null, comment: { draft: null, activeThreadId: null, parkedDraft: null, showResolved: false, expanded: false, panelOpen: false, editingCommentId: null, composing: false, restore: null }, deferredCommand: null, capabilities: { comments: true }, following: null,
+    editing: null, comment: { draft: null, activeThreadId: null, parkedDraft: null, showResolved: false, expanded: false, quiet: false, panelOpen: false, editingCommentId: null, composing: false, restore: null }, deferredCommand: null, capabilities: { comments: true }, following: null,
     pages: SCROLL, sidePanel: 0, bottomPanel: 0,
   };
 }
@@ -246,7 +255,7 @@ const items = (ids: readonly ItemId[]): Selection => ({ kind: "items", ids });
 const busy = (s: ViewState) => s.gesture !== null || s.editing !== null || s.animation !== null || s.comment.draft !== null || s.comment.parkedDraft !== null || s.comment.composing || s.pages.view === "present";
 const policy = (s: ViewState, doc: BaseDoc) => policyOf(doc.layout, s.pages.view);
 const presenting = (s: ViewState, doc: BaseDoc) => doc.layout !== "canvas" && s.pages.view === "present";
-const closedComment = (s: ViewState): ViewState["comment"] => ({ ...s.comment, draft: s.comment.parkedDraft, parkedDraft: null, activeThreadId: null, expanded: s.comment.parkedDraft !== null, editingCommentId: null, composing: s.comment.parkedDraft !== null });
+const closedComment = (s: ViewState): ViewState["comment"] => ({ ...s.comment, draft: s.comment.parkedDraft, parkedDraft: null, activeThreadId: null, expanded: s.comment.parkedDraft !== null, quiet: false, editingCommentId: null, composing: s.comment.parkedDraft !== null });
 
 /** Folds step over a trace. Used by tests and recorded-trace replays. */
 export function replay(state: ViewState, doc: BaseDoc, inputs: readonly CanvasInput[], env?: Partial<Env>): { state: ViewState; effects: Effect[] } {
@@ -536,7 +545,8 @@ function submitComment(s: ViewState, raw: string, expectedText: string | undefin
   const t = activeThreadId ? doc.threadById.get(activeThreadId) : undefined;
   // A reply waits for its thread to be saved, so no reply is ever ordered before the thread it answers.
   if (t && !isUnsaved(t) && !t.removing) fx.push({ type: "submit", op: { type: "addComment", threadId: t.id, comment: { id: env.newId(), text } } });
-  return { ...s, comment: { ...s.comment, composing: false } };
+  // A reply reopens a resolved thread, so the open ones are shown with it among them.
+  return { ...s, comment: { ...s.comment, composing: false, ...(t?.resolved ? { showResolved: false } : {}) } };
 }
 
 /** What a pin shows. The shell and the test hook both read this, so neither re-derives it. `doc` is the render doc. */
@@ -548,12 +558,17 @@ export function presentThread(t: DisplayThread, s: ViewState, doc: BaseDoc): Thr
   const item = t.anchor.kind === "item" ? doc.byId.get(t.anchor.itemId) : undefined;
   // A focused page being tried takes every press, so its pins step aside.
   const hiddenByFocus = (s.focus.mode === "focused" && (item?.id !== s.focus.itemId || s.tool === "interact")) || presenting(s, doc);
-  return { point, active, visible: point !== null && !hiddenByFocus && (!t.resolved || s.comment.showResolved),
+  return { point, active, visible: point !== null && !hiddenByFocus && inFilter(t, s),
     dimmed: t.removing || !!item?.removing || t.sync === "failed" };
 }
-/** Panel rows: newest first, resolved ones only with the filter on. */
+/** Open shows everything still in play, Resolved only what is closed. The open card keeps its thread while text in it is unsaved. */
+const inFilter = (t: DisplayThread, s: ViewState): boolean => (threadStatus(t) === "resolved") === s.comment.showResolved ||
+  (t.id === s.comment.activeThreadId && t.comments.some((c) => c.sync !== "committed"));
+const PANEL_ORDER = ["needs-reply", "open", "done", "resolved"] as const;
+/** Panel rows, grouped by what they wait for, newest first in each group. */
 export function panelThreads(doc: BaseDoc, s: ViewState): readonly DisplayThread[] {
-  return doc.threads.filter((t) => !t.resolved || s.comment.showResolved).reverse();
+  const shown = doc.threads.filter((t) => inFilter(t, s)).reverse();
+  return PANEL_ORDER.flatMap((status) => shown.filter((t) => threadStatus(t) === status));
 }
 
 const strokePoint = (p: PointerSample, c: Camera, ao: Point): StrokePoint => {
@@ -675,13 +690,13 @@ function gestureEnd(s: ViewState, g: Gesture, doc: BaseDoc, env: Env, fx: Effect
     }
     case "comment-area": {
       const at = draftFor(g, doc, policy(s, doc).worldMarks);
-      return at ? { ...done, comment: { ...s.comment, activeThreadId: null, expanded: true, editingCommentId: null, composing: false, draft: { id: env.newId(), ...at } } } : done;
+      return at ? { ...done, comment: { ...s.comment, activeThreadId: null, expanded: true, quiet: false, editingCommentId: null, composing: false, draft: { id: env.newId(), ...at } } } : done;
     }
     case "pin-drag": {
       if (!g.preview) {
         const open = s.comment.activeThreadId === g.threadId && s.comment.expanded ? null : g.threadId;
         if (open === null) return { ...done, comment: closedComment(s) };
-        return { ...done, comment: { ...s.comment, draft: null, parkedDraft: s.comment.draft && s.comment.composing ? s.comment.draft : s.comment.parkedDraft, activeThreadId: open, expanded: open !== null, editingCommentId: null, composing: false } };
+        return { ...done, comment: { ...s.comment, draft: null, parkedDraft: s.comment.draft && s.comment.composing ? s.comment.draft : s.comment.parkedDraft, activeThreadId: open, expanded: open !== null, quiet: false, editingCommentId: null, composing: false } };
       }
       const t = doc.threadById.get(g.threadId);
       const next = positionUnder(g.preview, doc);
@@ -808,7 +823,7 @@ function reconcile(s: ViewState, doc: BaseDoc, fx?: Effect[]): ViewState {
   const parked = n.comment.parkedDraft;
   if (parked?.anchor.kind === "item" && !doc.byId.has(parked.anchor.itemId)) n = { ...n, comment: { ...n.comment, parkedDraft: null } };
   const c = n.comment, active = c.activeThreadId ? doc.threadById.get(c.activeThreadId) : undefined;
-  if ((c.activeThreadId && (!active || (active.resolved && !c.showResolved))) || (c.draft?.anchor.kind === "item" && !doc.byId.has(c.draft.anchor.itemId))) n = { ...n, comment: closedComment(n) };
+  if ((c.activeThreadId && (!active || !inFilter(active, n))) || (c.draft?.anchor.kind === "item" && !doc.byId.has(c.draft.anchor.itemId))) n = { ...n, comment: closedComment(n) };
   if (n.comment.editingCommentId && !active?.comments.some((c) => c.id === n.comment.editingCommentId)) n = { ...n, comment: { ...n.comment, editingCommentId: null, composing: false } };
   if (n.gesture?.kind === "pin-drag" && !doc.threadById.has(n.gesture.threadId)) n = gestureCancel(n, n.gesture, fx ?? []);
   if (n.focus.mode === "focused" && !doc.byId.has(n.focus.itemId)) {
@@ -933,6 +948,7 @@ function keyDown(s: ViewState, k: Extract<CanvasInput, { type: "key-down" }>, do
     if (s.focus.mode === "focused") return exitFocus(s, doc, env, fx);
     return one && !one.removing ? command(s, { kind: "focus", itemId: one.id }, doc, env, fx) : s;
   }
+  if (k.key.toLowerCase() === "n") return command(s, { kind: "step-thread", back: k.shift }, doc, env, fx);
   if (k.code === "BracketRight" || k.code === "BracketLeft") return command(s, { kind: "reorder", to: k.code === "BracketRight" ? "front" : "back" }, doc, env, fx);
   const tool = TOOLS.find((t) => t.key === k.key.toLowerCase() && t.available(s.capabilities) && toolAllowed(s, doc, t.id));
   return tool ? selectTool(s, toggled(s, tool.id)) : s;
@@ -981,7 +997,7 @@ function command(s: ViewState, c: Command, doc: BaseDoc, env: Env, fx: Effect[])
     case "open-thread": {
       const t = c.threadId ? doc.threadById.get(c.threadId) : undefined;
       if (!t) return { ...s, comment: closedComment(s) };
-      let n: ViewState = { ...s, ...(s.tool === "interact" && s.focus.mode === "focused" ? { tool: "move" as const } : {}), comment: { ...s.comment, draft: null, parkedDraft: s.comment.draft && s.comment.composing ? s.comment.draft : s.comment.parkedDraft, activeThreadId: t.id, expanded: true, editingCommentId: null, composing: false } };
+      let n: ViewState = { ...s, ...(s.tool === "interact" && s.focus.mode === "focused" ? { tool: "move" as const } : {}), comment: { ...s.comment, draft: null, parkedDraft: s.comment.draft && s.comment.composing ? s.comment.draft : s.comment.parkedDraft, activeThreadId: t.id, expanded: true, quiet: false, editingCommentId: null, composing: false } };
       if (presenting(s, doc)) return s.focus.mode === "focused" && t.anchor.kind === "item" && t.anchor.itemId === s.focus.itemId ? n : s;
       const item = t.anchor.kind === "item" ? t.anchor.itemId : null;
       // A pin focus hides cannot be opened in place: leave focus first, and the return shows it.
@@ -996,10 +1012,32 @@ function command(s: ViewState, c: Command, doc: BaseDoc, env: Env, fx: Effect[])
     }
     case "resolve-thread": {
       const t = doc.threadById.get(c.threadId);
-      if (!t || isUnsaved(t) || t.resolved === c.resolved) return s;
+      if (!t || isUnsaved(t) || (t.resolved === c.resolved && !(c.resolved && threadStatus(t) === "done"))) return s;
       fx.push({ type: "submit", op: { type: "resolveThread", threadId: t.id, resolved: c.resolved } });
-      // Resolving closes the card; reopening keeps it open.
-      return c.resolved ? { ...s, comment: closedComment(s) } : s;
+      // Resolving closes the card; reopening keeps it open, among the open ones.
+      return c.resolved ? { ...s, comment: closedComment(s) } : { ...s, comment: { ...s.comment, showResolved: false } };
+    }
+    case "check-threads": {
+      const ids = c.threadIds.filter((id) => { const t = doc.threadById.get(id); return t && !t.removing && threadStatus(t) === "done"; });
+      if (!ids.length) return s;
+      fx.push({ type: "submit", op: { type: "batch", ops: ids.map((threadId) => ({ type: "resolveThread", threadId, resolved: true })) } });
+      return s.comment.activeThreadId && ids.includes(s.comment.activeThreadId) ? { ...s, comment: closedComment(s) } : s;
+    }
+    case "step-thread": {
+      // A focused design steps through its own comments, so the key never leaves focus.
+      const order = panelThreads(doc, s).filter((t) => s.focus.mode !== "focused" || presentThread(t, s, doc).visible);
+      if (!order.length || s.comment.draft) return s;
+      const at = order.findIndex((t) => t.id === s.comment.activeThreadId && s.comment.expanded);
+      const next = order[at < 0 ? (c.back ? order.length - 1 : 0) : (at + (c.back ? -1 : 1) + order.length) % order.length]!;
+      const n = command(s, { kind: "open-thread", threadId: next.id }, doc, env, fx);
+      return { ...n, comment: { ...n.comment, quiet: true } };
+    }
+    case "spread-threads": {
+      const tips = c.threadIds.flatMap((id) => { const t = doc.threadById.get(id), p = t && threadPoint(t, (i) => doc.byId.get(i)?.rect); return p ? [p] : []; });
+      const z = spreadZoom(tips);
+      if (z === null || z <= s.camera.z) return s;
+      const mid = { x: (Math.min(...tips.map((p) => p.x)) + Math.max(...tips.map((p) => p.x))) / 2, y: (Math.min(...tips.map((p) => p.y)) + Math.max(...tips.map((p) => p.y))) / 2 };
+      return userCamera({ ...s, animation: null }, { x: (s.viewport.width - s.sidePanel) / 2 - mid.x * z, y: s.viewport.height / 2 - mid.y * z, z }, doc, fx);
     }
     case "delete-comment": {
       const t = doc.threadById.get(c.threadId);
@@ -1009,7 +1047,10 @@ function command(s: ViewState, c: Command, doc: BaseDoc, env: Env, fx: Effect[])
     }
     case "comments-panel": return { ...s, comment: { ...s.comment, panelOpen: c.open } };
     case "edit-comment": return presenting(s, doc) ? s : { ...s, comment: { ...s.comment, editingCommentId: c.commentId, composing: false } };
-    case "comment-filter": return { ...s, comment: { ...s.comment, showResolved: c.showResolved } };
+    case "comment-filter": {
+      const n = { ...s, comment: { ...s.comment, showResolved: c.showResolved } }, active = doc.threadById.get(s.comment.activeThreadId ?? "");
+      return active && !inFilter(active, n) ? { ...n, comment: closedComment(n) } : n;
+    }
     case "delete":
       if (s.selection.kind === "stroke") { fx.push({ type: "submit", op: { type: "removeStroke", strokeId: s.selection.id } }); return { ...s, selection: items([]) }; }
       if (s.focus.mode === "none" && s.selection.ids.length) { fx.push({ type: "submit", op: { type: "removeItems", itemIds: s.selection.ids } }); return { ...s, selection: items([]), interacting: null }; }
@@ -1144,7 +1185,7 @@ function exitPresent(s: ViewState, doc: BaseDoc, fx: Effect[]): ViewState {
   if (!alive(c.parkedDraft)) n = { ...n, comment: { ...n.comment, parkedDraft: null } };
   if (!alive(c.draft)) n = { ...n, comment: { ...n.comment, draft: null, composing: false } };
   const active = c.activeThreadId ? doc.threadById.get(c.activeThreadId) : null;
-  if (c.activeThreadId && (!active || (active.resolved && !c.showResolved))) n = { ...n, comment: closedComment(n) };
+  if (c.activeThreadId && (!active || !inFilter(active, n))) n = { ...n, comment: closedComment(n) };
   if (c.editingCommentId && !active?.comments.some((comment) => comment.id === c.editingCommentId)) n = { ...n, comment: { ...n.comment, editingCommentId: null, composing: false } };
   fx.push({ type: "publish-context" });
   if (id && doc.byId.has(id)) {

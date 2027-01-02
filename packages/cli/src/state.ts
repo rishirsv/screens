@@ -1,6 +1,6 @@
 // Pure helpers over state: handles, paths, expressions, compact encodings and document deltas.
 
-import { docRects, threadPoint, type CanvasItem, type Comment, type ScreenDoc, type Stroke, type Thread } from "@screens/core";
+import { docRects, threadPoint, threadStatus, type CanvasItem, type Comment, type ScreenDoc, type Stroke, type Thread } from "@screens/core";
 import type { RefKind } from "./person.ts";
 import type { Expr, Path, Ref, Segment } from "./script.ts";
 import { DOC_FIELDS } from "./bindings.ts";
@@ -50,7 +50,7 @@ export function strokeFields(s: Stroke): Record<string, unknown> {
 /** A thread row. `at` is the pin tip in world units now, rounded; x/y are the stored position (fractions on an item). */
 export function threadFields(doc: ScreenDoc, t: Thread): Record<string, unknown> {
   const p = threadPoint(t, docRects(doc));
-  return { anchor: t.anchor.kind === "item" ? t.anchor.itemId : "world", x: t.x, y: t.y, at: p ? [Math.round(p.x), Math.round(p.y)] : null, resolved: t.resolved,
+  return { anchor: t.anchor.kind === "item" ? t.anchor.itemId : "world", x: t.x, y: t.y, at: p ? [Math.round(p.x), Math.round(p.y)] : null, resolved: t.resolved, status: threadStatus(t), number: t.number ?? null, resolvedBy: t.resolvedBy?.kind ?? null,
     area: t.area ? [t.area.w, t.area.h] : null, comments: t.comments.length, author: t.comments[0].author.kind, text: t.comments[0].text };
 }
 export function commentFields(t: Thread, c: Comment): Record<string, unknown> { return { thread: t.id, author: c.author.kind, text: c.text }; }

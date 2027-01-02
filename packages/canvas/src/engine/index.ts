@@ -10,3 +10,4 @@ export * from "./scheduler.ts";
 export * from "./controller.ts";
 export * from "./trace.ts";
 export * from "./pages.ts";
+export * from "./pins.ts";

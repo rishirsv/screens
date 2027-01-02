@@ -878,7 +878,60 @@ button {
   font-variant-numeric: tabular-nums;
 }
 .comment-pin.active { outline: 2px solid var(--accent); outline-offset: 3px; }
-.comment-pin.resolved { background: var(--surface); color: var(--text-secondary); }
+
+/* What a comment waits for, on its pin, its number in the list and the dots that sum up several. */
+.comment-pin[data-status="needs-reply"], .comment-number[data-status="needs-reply"], .comment-dot[data-status="needs-reply"] { background: var(--comment-reply); color: var(--on-comment-reply); }
+.comment-pin[data-status="done"], .comment-number[data-status="done"], .comment-dot[data-status="done"] { background: var(--comment-done); }
+.comment-pin[data-status="resolved"] { background: var(--surface); color: var(--text-secondary); }
+.comment-number[data-status="resolved"], .comment-dot[data-status="resolved"] { background: var(--control-active); color: var(--text-secondary); }
+.comment-number, .comment-dot { flex: none; background: var(--accent-fill); color: var(--on-accent); }
+.comment-number {
+  display: grid;
+  place-items: center;
+  min-width: var(--avatar-size);
+  height: var(--avatar-size);
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-pill) var(--radius-pill) var(--radius-pill) 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+.comment-dot { display: inline-block; width: var(--space-2); height: var(--space-2); border-radius: 50%; }
+.comment-group { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-lg); padding-inline: var(--comment-inset); color: var(--text-secondary); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.comment-group > span { flex: 1; }
+.comment-thread.comment-row { display: flex; align-items: flex-start; gap: var(--comment-avatar-gap); }
+.comment-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2px); }
+.comment-row-first, .comment-row-last { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; line-height: 18px; }
+.comment-row-last { color: var(--text-secondary); font-size: var(--text-sm); }
+.comment-row b { font-weight: var(--weight-medium); }
+.comment-row .comment-target { flex: none; margin: 0; padding: 0; }
+.comment-stack {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6px);
+  height: var(--control-md);
+  padding-inline: var(--space-2) var(--space-3);
+  border-radius: var(--radius-pill) var(--radius-pill) var(--radius-pill) 0;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-pin);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.comment-stack:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.comment-stack-dots { display: flex; gap: var(--space-2px); }
+.comment-stack-list {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  width: var(--comment-width);
+  max-height: 320px;
+  padding: var(--space-1);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-menu);
+}
 .comment-pin.new .icon { opacity: 1; }
 .screens-pin-number { display: grid; place-items: center; width: 100%; height: 100%; border-radius: inherit; }
 .screens-pin-number:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -910,7 +963,7 @@ button {
   -webkit-box-orient: vertical;
   overflow-wrap: anywhere;
 }
-.screens-pin[data-preview] .screens-comment-preview, .screens-pin:focus-within .screens-comment-preview { display: flex; }
+.screens-pin:focus-within .screens-comment-preview { display: flex; }
 @media (hover: hover) { .screens-pin:hover .screens-comment-preview { display: flex; } }
 .screens-comment-editor { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--comment-inset); }
 .screens-comment-editor textarea {
@@ -988,8 +1041,7 @@ button {
   line-height: 18px;
 }
 
-.comment-thread.resolved .comment-body,
-.comment-thread.resolved .comment-author {
+.comment-row[data-status="resolved"] .comment-row-first {
   color: var(--text-tertiary);
 }
 

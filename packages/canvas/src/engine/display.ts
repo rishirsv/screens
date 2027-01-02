@@ -1,7 +1,7 @@
 // What the canvas shows, derived where it is read. Never stored.
 // base = committed ⊕ newest pending op per item ⊕ remote transients. render = base ⊕ the active gesture preview.
 
-import { PAGE_SIZE, byStack, pageRect, reanchorArea, reorderedZ, type Layout, type CanvasItem, type Comment, type CommentId, type ItemId, type Operation, type Placement, type Point, type Rect, type ScreenDoc, type StrokeAnchor, type StrokeId, type StrokePoint, type Thread, type ThreadAnchor, type ThreadArea, type ThreadId } from "@screens/core";
+import { PAGE_SIZE, byStack, pageRect, reanchorArea, reorderedZ, threadNumbers, threadStatus, type Author, type Layout, type CanvasItem, type Comment, type CommentId, type ItemId, type Operation, type Placement, type Point, type Rect, type ScreenDoc, type StrokeAnchor, type StrokeId, type StrokePoint, type Thread, type ThreadAnchor, type ThreadArea, type ThreadId } from "@screens/core";
 import { sortItems } from "./geometry.ts";
 
 export type Sync = "committed" | "pending" | "failed";
@@ -19,7 +19,8 @@ export interface DisplayComment extends Comment { readonly sync: Sync; readonly 
 /** A thread as shown. A failed new thread or reply stays, marked failed, until Retry or Dismiss, so typed text never vanishes. */
 export interface DisplayThread {
   readonly id: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number; readonly area?: ThreadArea;
-  readonly resolved: boolean; readonly createdAt: number; readonly comments: readonly DisplayComment[];
+  readonly resolved: boolean; readonly resolvedBy?: Author; readonly checked?: boolean; readonly number?: number;
+  readonly createdAt: number; readonly comments: readonly DisplayComment[];
   /** Head sync: a create, move, resolve or delete of this thread in flight or failed. */
   readonly sync: Sync; readonly removing: boolean;
 }
@@ -34,6 +35,7 @@ export interface BaseDoc {
   /** Oldest first: creation order. */
   readonly threads: readonly DisplayThread[];
   readonly threadById: ReadonlyMap<ThreadId, DisplayThread>;
+  readonly threadNumbers: ReadonlyMap<ThreadId, number>;
   readonly revision: number;
 }
 
@@ -44,7 +46,7 @@ export interface BaseInput {
   readonly remote: ReadonlyMap<string, Readonly<Record<ItemId, Placement>>>;
 }
 
-const EMPTY: BaseDoc = { title: "", titleSync: "committed", layout: "canvas", items: [], byId: new Map(), strokes: [], threads: [], threadById: new Map(), revision: -1 };
+const EMPTY: BaseDoc = { title: "", titleSync: "committed", layout: "canvas", items: [], byId: new Map(), strokes: [], threads: [], threadById: new Map(), threadNumbers: new Map(), revision: -1 };
 /** Not yet committed, so it sorts after everything committed. */
 const UNSAVED = Number.MAX_SAFE_INTEGER;
 let lastInput: BaseInput | null = null, lastBase: BaseDoc = EMPTY;
@@ -77,6 +79,7 @@ export function baseDocOf(s: BaseInput): BaseDoc {
   // Untouched threads keep their cached display object.
   type Row = { -readonly [K in keyof DisplayThread]: DisplayThread[K] } & { comments: DisplayComment[] };
   const rows = new Map<ThreadId, Row>();
+  const reopen = (t: Row) => { t.resolved = false; delete t.resolvedBy; delete t.checked; };
   const markComment = (t: Row, id: CommentId, mark: Sync, removing: boolean) => { t.comments = t.comments.map((c) => (c.id === id ? { ...c, sync: mark, removing } : c)); };
 
   const visit = (op: Operation, failed: boolean) => {
@@ -106,9 +109,11 @@ export function baseDocOf(s: BaseInput): BaseDoc {
         }
         return;
       }
-      case "resolveThread": { const t = row(op.threadId); if (t) { t.sync = mark; if (!failed) t.resolved = op.resolved; } return; }
+      case "resolveThread": { const t = row(op.threadId); if (t) { t.sync = mark; if (!failed) { if (!op.resolved) reopen(t); else if (threadStatus(t) === "done") t.checked = true; else { t.resolved = true; t.resolvedBy = { kind: "person" }; } } } return; }
       case "addComment": {
         const t = row(op.threadId);
+        // Same rule as core: the person's reply reopens a resolved thread.
+        if (t && !failed) reopen(t);
         if (t && !t.comments.some((c) => c.id === op.comment.id)) t.comments = [...t.comments, { id: op.comment.id, author: { kind: "person" }, text: op.comment.text.trim(), createdAt: UNSAVED, sync: mark, removing: false }];
         return;
       }
@@ -213,7 +218,8 @@ export function baseDocOf(s: BaseInput): BaseDoc {
   threadCache.from = doc.threads; threadCache.touched = rows.size > 0;
   lastInput = s;
   lastBase = { title, titleSync, layout: doc.layout ?? "canvas", items: sorted, byId: new Map(sorted.map((i) => [i.id, i])), strokes, threads,
-    threadById: reuse ? lastBase.threadById : new Map(threads.map((t) => [t.id, t])), revision: doc.revision };
+    threadById: reuse ? lastBase.threadById : new Map(threads.map((t) => [t.id, t])),
+    threadNumbers: reuse ? lastBase.threadNumbers : threadNumbers(threads, doc.lastThreadNumber), revision: doc.revision };
   return lastBase;
 }
 

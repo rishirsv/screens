@@ -116,6 +116,13 @@ export interface Thread {
    *  in the same units as x and y. */
   readonly area?: ThreadArea;
   readonly resolved: boolean;
+  /** Who resolved it and when. Absent while open, and on threads resolved before Screens recorded it. */
+  readonly resolvedBy?: Author;
+  readonly resolvedAt?: number;
+  /** The person checked work an agent resolved. */
+  readonly checked?: boolean;
+  /** Given once and never reused. Absent on threads written before numbers were stored (see threadNumbers). */
+  readonly number?: number;
   readonly createdAt: number;
   readonly comments: readonly [Comment, ...Comment[]];
 }
@@ -139,6 +146,8 @@ export interface ScreenDoc {
   readonly items: Readonly<Record<ItemId, CanvasItem>>;
   readonly strokes: Readonly<Record<StrokeId, Stroke>>;
   readonly threads: Readonly<Record<ThreadId, Thread>>;
+  /** The highest comment number given so far, including to deleted threads. */
+  readonly lastThreadNumber?: number;
 }
 
 export function emptyScreen(id: ScreenId, title: string, now: number, layout: Layout = "canvas"): ScreenDoc {
