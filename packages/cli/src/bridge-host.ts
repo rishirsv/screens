@@ -390,6 +390,16 @@ async function verifyChat(page: Page, tool: (name: string, args: Record<string, 
   await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "And again", expectedText: "Once more" });
   await page.waitForTimeout(500); blocks = (await updates()).at(-1)!;
   check(JSON.stringify(blocks).includes("And again") && !JSON.stringify(blocks).includes("Shorter intro"), "a comment removed during an update came back", blocks);
+  // The person removes a comment, asks for it back, then empties the message box before the chat answers: it stays empty.
+  await page.evaluate((id) => { const w = window as any; w.__setContext({ updateId: "person", content: w.__context.content.filter((b: { text: string }) => !b.text.includes(id)) }); w.__holdUpdate = true; w.__releaseUpdate = null; }, one.id);
+  await said(""); await press();
+  await page.waitForFunction(() => !!(window as any).__releaseUpdate, null, { timeout: 5000 });
+  await page.evaluate(() => { const w = window as any; w.__setContext(null); w.__holdUpdate = false; setTimeout(() => { w.__releaseUpdate(); w.__releaseUpdate = null; }, 100); });
+  await page.waitForTimeout(600); await said("");
+  const emptied = (await updates()).length;
+  await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "Still out", expectedText: "And again" });
+  await page.waitForTimeout(500);
+  check((await updates()).length === emptied && (await updates()).at(-1)!.length === 0 && (await messages()).length === 4, "an emptied message box filled up again", (await updates()).slice(emptied - 1));
   // A comment that did not save goes nowhere.
   await page.evaluate(() => (window as any).__setContext(null)); await said("");
   await service.fault(secret, { kind: "fail-commit", code: "storage", count: 1 });
@@ -410,7 +420,7 @@ async function verifyChat(page: Page, tool: (name: string, args: Record<string, 
   await page.evaluate(() => { (window as any).__holdUpdate = true; });
   await press();
   await page.waitForFunction(() => !!(window as any).__releaseUpdate, null, { timeout: 5000 });
-  await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "Too late", expectedText: "And again" });
+  await tool("edit_comment", { screenId, threadId: one.id, commentId: one.comments[0]!.id, text: "Too late", expectedText: "Still out" });
   await page.waitForTimeout(200);
   await frame().getByRole("link", { name: "Library", exact: true }).click();
   await frame().locator(".stage").waitFor({ state: "detached", timeout: 5000 });
