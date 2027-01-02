@@ -513,6 +513,21 @@ drag @T by 0,400
 expect doc.@T.element=null doc.@T.anchor=world
 ```
 
+```screens id=comment-element-drag-area
+add_object title=Panel width=400 height=300 as=@A files='[{"path":"index.html","content":"<body style=margin:0><div data-pid=pan style=margin-top:100px;height:180px;width:380px><button data-pid=btn style=width:80px;height:40px>Buy</button></div>"}]'
+tool comment
+drag @A+150,10 to @A+350,80
+type Too busy
+key Enter as=@T
+key Escape
+tool move
+press @T
+move to @A+30,110
+wait dom.target.id=pan
+release
+wait doc.@T.element=pan
+```
+
 ```screens id=comment-element-agent
 add_object title=Pricing files=fixture:pieces x=0 y=0 width=400 height=300 as=@A
 add_comment itemId=@A elementId=cta text=Bigger as=@T

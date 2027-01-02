@@ -375,8 +375,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     return p;
   }
   /** The document with every comment on its element, as far as its objects are measured. */
-  const placed = (doc: ScreenDoc): ScreenDoc => unmeasured(doc).reduce((d, id) => {
-    const l = layouts.get(layoutKey(d.items[id] as HtmlSnapshotItem));
+  const placed = (doc: ScreenDoc, from: ReadonlyMap<string, ObjectLayout> = layouts): ScreenDoc => unmeasured(doc).reduce((d, id) => {
+    const key = layoutKey(d.items[id] as HtmlSnapshotItem), l = from.get(key) ?? layouts.get(key);
     return l ? placeThreads(d, id, l) ?? d : d;
   }, doc);
   /** Measures the objects whose comments are out of date, then moves those comments in a revision of its own. An edit that
@@ -384,10 +384,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   async function placeComments(screenId: string): Promise<void> {
     const doc = getDoc(screenId); if (!doc) return;
     const stale = unmeasured(doc); if (!stale.length) return;
-    await Promise.all(stale.map((id) => measure(doc.items[id] as HtmlSnapshotItem)));
+    // Held here, since a large resize can measure more objects than the cache keeps.
+    const found = new Map((await Promise.all(stale.map((id) => measure(doc.items[id] as HtmlSnapshotItem)))).flatMap((l) => (l ? [[l.key, l] as const] : [])));
     const opId = crypto.randomUUID();
     await serial(screenId, opId, async () => {
-      const cur = getDoc(screenId), next = cur && placed(cur);
+      const cur = getDoc(screenId), next = cur && placed(cur, found);
       if (!cur || !next || next === cur) return;
       const moved = { ...next, revision: cur.revision + 1 }, changes = lib.write(moved);
       docs.set(screenId, moved);

@@ -2,7 +2,7 @@
 // step(view, input, baseDoc, env) → { state, effects }. No DOM, no timers, no transport.
 // CanvasInput is JSON-serializable, so a recorded input stream replays exactly (replay()).
 
-import { areaAt, COPY_GAP, pageRect, positionAt, reorderedZ, threadPoint, threadStatus, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type PasteTarget, type Point, type Rect, type ScreenId, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition, type TriedView } from "@screens/core";
+import { areaAt, COPY_GAP, pageRect, positionAt, reanchorArea, reorderedZ, threadPoint, threadStatus, type ReorderTarget, type Placement, type CommentId, type ItemId, type Operation, type PasteTarget, type Point, type Rect, type ScreenId, type StrokeAnchor, type StrokeId, type StrokePoint, type ThreadId, type ThreadPosition, type TriedView } from "@screens/core";
 import { FOCUS_ANIM_MS, ZOOM_STEP_IN, ZOOM_STEP_OUT, WHEEL_ZOOM_K, clampZoom, fitAll, fitItem, focusEase, lerpCamera, pan, screenToWorld, viewportWorldRect, zoomAround, type Camera, type Size } from "./camera.ts";
 import { boundsOf, freeRight, intersects, normalizedRect, topItemAt } from "./geometry.ts";
 import { SNAP_SCREEN_PX, snapLead, type Guide } from "./snap.ts";
@@ -523,7 +523,12 @@ function draftFor(g: Extract<Gesture, { kind: "comment-area" }>, doc: BaseDoc, w
 export function commentTarget(s: ViewState, doc: BaseDoc, pointer: Point | null): ThreadPosition | null {
   const g = s.gesture;
   if (g?.kind === "comment-area") return draftFor(g, doc, policy(s, doc).worldMarks);
-  if (g?.kind === "pin-drag") return g.preview && positionUnder(g.preview, doc);
+  if (g?.kind === "pin-drag") {
+    if (!g.preview) return null;
+    // Same rule as core: the region keeps its world size and moves with the pin.
+    const at = positionUnder(g.preview, doc), t = doc.threadById.get(g.threadId);
+    return t?.area ? { ...at, area: reanchorArea(t.area, t.anchor, at.anchor, (id) => doc.byId.get(id)?.rect) } : at;
+  }
   if (s.comment.draft) return s.comment.draft;
   return !g && s.tool === "comment" && pointer ? positionUnder(screenToWorld(pointer, s.camera), doc) : null;
 }
