@@ -11,8 +11,8 @@ export const COMMAND_VERBS = {
   "zoom-in": "zoom", "zoom-out": "zoom", "zoom-100": "zoom", "fit-all": "fit", focus: "focus", "exit-focus": "exit-focus",
   "select-tool": "tool", delete: "delete", undo: "undo", redo: "redo", "pencil-color": "pencil", "pencil-size": "pencil",
   "center-camera": "click", edit: "edit-title",
-  // Comment card and panel controls are reached by clicking them: @T.row, ui:Resolve, ui:Reopen, ui:Close, @c (Delete), ui:Resolved.
-  "open-thread": "click", "resolve-thread": "click", "delete-comment": "click", "comment-filter": "click", "comments-panel": "click", "edit-comment": "click",
+  // Comment card and panel controls are reached by clicking them: @T.row, ui:Resolve, ui:Reopen, ui:Close, @c (Delete), ui:Resolved, ui:Clear. A stacked pin is ui:"2 comments".
+  "open-thread": "click", "resolve-thread": "click", "check-threads": "click", "step-thread": "key", "spread-threads": "click", "delete-comment": "click", "comment-filter": "click", "comments-panel": "click", "edit-comment": "click",
   reorder: "key", nudge: "key", "resize-by": "key", "select-next": "key", "zoom-to-selection": "key", "copy-image": "click",
   duplicate: "key", "paste-items": "key", "select-copies": "key", "select-all": "key", "menu-target": "click",
   // Roster row buttons: ui:Follow, ui:Locate, and the off-screen markers.
@@ -43,7 +43,7 @@ export const EFFECT_LAYERS = {
 
 /** How the doc encoder shows each ScreenDoc field. */
 export const DOC_FIELDS = {
-  id: "skip", parentScreenId: "skip", layout: "header", schemaVersion: "skip", title: "header", revision: "header", createdAt: "skip", updatedAt: "skip", items: "table", strokes: "table", threads: "table",
+  id: "skip", parentScreenId: "skip", layout: "header", schemaVersion: "skip", title: "header", revision: "header", createdAt: "skip", updatedAt: "skip", items: "table", strokes: "table", threads: "table", lastThreadNumber: "skip",
 } as const satisfies Record<keyof ScreenDoc, "skip" | "header" | "table">;
 
 /** How the event log counts each broadcast. */

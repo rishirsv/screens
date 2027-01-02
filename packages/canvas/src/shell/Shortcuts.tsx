@@ -5,7 +5,7 @@ import { Icon } from "./icons.tsx";
 const GROUPS: readonly { readonly title: string; readonly rows: readonly (readonly [label: string, ...keys: string[]])[] }[] = [
   { title: "Designs", rows: [["Duplicate", "⌘D"], ["Copy", "⌘C"], ["Paste", "⌘V"], ["Copy as image", "⇧⌘C"], ["Rename", "↵"], ["Delete", "⌫"], ["Undo", "⌘Z"], ["Redo", "⇧⌘Z"]] },
   { title: "Select and arrange", rows: [["Select all", "⌘A"], ["Add or remove", "⇧ + click"], ["Next or previous", "⇥", "⇧⇥"], ["Move", "← ↑ ↓ →"], ["Move by 10", "⇧ + arrow"], ["Resize", "⌘ + arrow"], ["Bring forward or send back", "⌘]", "⌘["], ["To front or back", "]", "["]] },
-  { title: "View", rows: [["Focus", "F"], ["Zoom in or out", "⌘+", "⌘−"], ["Zoom to 100%", "⌘0"], ["Fit all", "⇧1"], ["Zoom to selection", "⇧2"], ["Pan", "Space + drag", "⇧ + drag"]] },
+  { title: "View", rows: [["Focus", "F"], ["Zoom in or out", "⌘+", "⌘−"], ["Zoom to 100%", "⌘0"], ["Fit all", "⇧1"], ["Zoom to selection", "⇧2"], ["Pan", "Space + drag", "⇧ + drag"], ["Next or previous comment", "N", "⇧N"]] },
   { title: "Tools", rows: [["Move", "V"], ["Interact", "I"], ["Hand", "H"], ["Pencil", "P"], ["Comment", "C"], ["Keyboard shortcuts", "?"]] },
 ];
 

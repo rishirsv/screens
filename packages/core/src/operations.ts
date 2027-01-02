@@ -3,7 +3,7 @@
 
 import type { AssetManifest, Author, CanvasItem, PagedLayout, Comment, CommentId, HtmlSnapshotItem, ItemId, Point, Rect, ReferenceImageItem, Revision, ScreenDoc, Stroke, StrokeAnchor, StrokeId, StrokePoint, Thread, ThreadAnchor, ThreadId } from "./model.ts";
 import { CLIENT_ID, COMMENTS_PER_THREAD_MAX, COMMENT_MAX, HEX_COLOR, ITEMS_MAX, ITEM_SIZE_MAX, ITEM_SIZE_MIN, STROKES_MAX, STROKE_MAX_POINTS, STROKE_SIZE_MAX, THREADS_MAX, TITLE_MAX } from "./limits.ts";
-import { reanchorArea, type ThreadPosition } from "./comments.ts";
+import { reanchorArea, threadNumbers, threadStatus, type ThreadPosition } from "./comments.ts";
 import { readDoc } from "./model.ts";
 import { mergeSaved, savedControlsError, savedKey, viewError, type ControlValue, type SavedControls, type TriedView } from "./controls.ts";
 import { PAGE_SIZE, byStack, isPagedLayout, pageOrder, pageRect } from "./pages.ts";
@@ -41,10 +41,12 @@ export type Operation =
   | { readonly type: "addThread"; readonly thread: NewThread }
   /** Re-anchors too: item → world, world → item, item → item. Last writer wins, like moveItems. */
   | { readonly type: "moveThread"; readonly threadId: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number }
+  /** A person's reply to a resolved thread reopens it. */
   | { readonly type: "addComment"; readonly threadId: ThreadId; readonly comment: NewComment }
   /** Guarded text replacement: replies and moves do not invalidate an edit. */
   | { readonly type: "editComment"; readonly threadId: ThreadId; readonly commentId: CommentId; readonly text: string; readonly expectedText: string }
-  /** resolved=false reopens. Writing the current value changes nothing, so it fails like any no-op. */
+  /** resolved=false reopens. Writing the current value changes nothing, so it fails like any no-op, except that a person
+   *  resolving what an agent resolved marks it checked. */
   | { readonly type: "resolveThread"; readonly threadId: ThreadId; readonly resolved: boolean }
   /** Removing comments[0] removes the whole thread. */
   | { readonly type: "removeComment"; readonly threadId: ThreadId; readonly commentId: CommentId }
@@ -225,10 +227,10 @@ const fail = (code: OperationErrorCode, message: string): never => { throw new F
  *  Threads are replaced, never mutated in place, so the input document stays untouched. */
 type DraftThread = ThreadHead & { readonly comments: readonly Comment[] };
 /** Mutable working copy for one transition. */
-interface Draft { readonly layout: PagedLayout | null; title: string; items: Record<ItemId, CanvasItem>; strokes: Record<StrokeId, Stroke>; threads: Record<ThreadId, DraftThread>; entries: InverseEntry[]; revision: Revision;
+interface Draft { readonly layout: PagedLayout | null; title: string; items: Record<ItemId, CanvasItem>; strokes: Record<StrokeId, Stroke>; threads: Record<ThreadId, DraftThread>; lastThreadNumber: number | undefined; entries: InverseEntry[]; revision: Revision;
   produced: Map<string, string>; deltas: ObjectDelta[]; contents: Map<ItemId, ObjectContent>; texts: Map<ItemId, Map<string, string>> }
 
-const draftOf = (doc: ScreenDoc): Draft => ({ layout: doc.layout ?? null, title: doc.title, items: { ...doc.items }, strokes: { ...doc.strokes }, threads: { ...doc.threads }, entries: [], revision: doc.revision + 1,
+const draftOf = (doc: ScreenDoc): Draft => ({ layout: doc.layout ?? null, title: doc.title, items: { ...doc.items }, strokes: { ...doc.strokes }, threads: { ...doc.threads }, lastThreadNumber: doc.lastThreadNumber, entries: [], revision: doc.revision + 1,
   produced: new Map(), deltas: [], contents: new Map(), texts: new Map() });
 const done = (doc: ScreenDoc, d: Draft, ctx: Context, entries: InverseEntry[]): Extract<Transition, { ok: true }> =>
   ({ ok: true, doc: finish(doc, d, ctx), inverse: { entries }, produced: d.produced, deltas: d.deltas, contents: [...d.contents.values()] });
@@ -301,6 +303,7 @@ export function applyInverse(doc: ScreenDoc, inverse: GuardedInverse, ctx: Conte
     // Restore in reverse order so a cascade restores its item before the item's strokes and threads,
     // and a thread's head before its comments.
     for (const entry of [...inverse.entries].reverse()) restore(draft, entry, ctx);
+    if (inverse.entries.some((e) => e.kind === "thread" || e.kind === "comment")) numberThreads(draft);
     checkRefs(draft);
     relayout(draft);
   } catch (e) {
@@ -336,7 +339,7 @@ function noFree(d: Draft, what: string, hint: string): void {
 
 function finish(doc: ScreenDoc, d: Draft, ctx: Context): ScreenDoc {
   // checkRefs (inverse) and every apply case keep each thread non-empty, so the draft threads are Threads here.
-  return { ...doc, title: d.title, items: d.items, strokes: d.strokes, threads: d.threads as Record<ThreadId, Thread>, revision: d.revision, updatedAt: ctx.now };
+  return { ...doc, title: d.title, items: d.items, strokes: d.strokes, threads: d.threads as Record<ThreadId, Thread>, ...(d.lastThreadNumber === undefined ? {} : { lastThreadNumber: d.lastThreadNumber }), revision: d.revision, updatedAt: ctx.now };
 }
 
 /** After a restore: capacity limits hold, nothing anchors to a missing item, no snapshot names a missing image, and no thread is empty.
@@ -489,6 +492,7 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
         delete d.strokes[s.id];
         d.entries.push({ kind: "stroke", id: s.id, before: s, after: null });
       }
+      if (Object.values(d.threads).some((t) => t.anchor.kind === "item" && ids.has(t.anchor.itemId))) numberThreads(d);
       for (const t of Object.values(d.threads)) if (t.anchor.kind === "item" && ids.has(t.anchor.itemId)) dropThread(d, t);
       for (const id of ids) {
         const cur = d.items[id]!;
@@ -545,8 +549,10 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       if (d.threads[t.id]) fail("conflict", `thread ${t.id} already exists`);
       if (Object.keys(d.threads).length >= THREADS_MAX) fail("limit", `a Screen holds at most ${THREADS_MAX} threads`);
       checkPosition(d, t);
+      numberThreads(d);
+      d.lastThreadNumber = (d.lastThreadNumber ?? 0) + 1;
       const comment = newComment(d, t.comment, ctx);
-      const head: ThreadHead = { id: t.id, anchor: t.anchor, x: t.x, y: t.y, ...(t.area ? { area: { w: t.area.w, h: t.area.h } } : {}), resolved: false, createdAt: ctx.now };
+      const head: ThreadHead = { id: t.id, anchor: t.anchor, x: t.x, y: t.y, ...(t.area ? { area: { w: t.area.w, h: t.area.h } } : {}), resolved: false, number: d.lastThreadNumber, createdAt: ctx.now };
       d.threads[t.id] = { ...head, comments: [comment] };
       // Head first, then the comment: undo runs in reverse, so it takes the comment out before the head.
       d.entries.push({ kind: "thread", id: t.id, before: null, after: head });
@@ -569,7 +575,9 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       // createdAt strictly increases within a thread (a batch shares one clock), so array order and time order are the same
       // thing and a restore puts every comment back in its place.
       const comment = newComment(d, op.comment, { ...ctx, now: Math.max(ctx.now, last.createdAt + 1) });
-      d.threads[cur.id] = { ...cur, comments: [...cur.comments, comment] };
+      if (cur.resolved && ctx.author.kind === "person") touchThread(d, cur, REOPENED);
+      const open = d.threads[cur.id]!;
+      d.threads[cur.id] = { ...open, comments: [...open.comments, comment] };
       d.entries.push({ kind: "comment", threadId: cur.id, id: comment.id, before: null, after: comment });
       return;
     }
@@ -588,7 +596,9 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
     case "resolveThread": {
       const cur = existingThread(d, op.threadId);
       if (typeof op.resolved !== "boolean") fail("invalid", "resolved must be true or false");
-      if (cur.resolved !== op.resolved) touchThread(d, cur, { resolved: op.resolved });
+      if (!op.resolved) { if (cur.resolved) touchThread(d, cur, REOPENED); }
+      else if (!cur.resolved) touchThread(d, cur, { resolved: true, resolvedBy: ctx.author, resolvedAt: ctx.now });
+      else if (ctx.author.kind === "person" && threadStatus(cur) === "done") touchThread(d, cur, { checked: true });
       return;
     }
     case "removeComment": {
@@ -642,7 +652,8 @@ function restore(d: Draft, e: InverseEntry, ctx: Context): void {
       if (e.before === null && cur!.comments.length > 0) fail("conflict", `thread ${e.id} has replies since this edit`);
     }
     if (e.before === null) delete d.threads[e.id];
-    else d.threads[e.id] = cur ? { ...cur, ...e.before } : { ...(e.before as ThreadHead), comments: [] };
+    // A field the edit wrote but did not replace was absent before it.
+    else d.threads[e.id] = cur ? defined({ ...cur, ...Object.fromEntries(Object.keys(e.after ?? {}).map((k) => [k, undefined])), ...e.before }) : { ...(e.before as ThreadHead), comments: [] };
     d.entries.push({ kind: "thread", id: e.id, before: e.after, after: e.before });
     return;
   }
@@ -694,15 +705,28 @@ function touchItem(d: Draft, cur: CanvasItem, fields: Partial<CanvasItem>): void
   d.entries.push({ kind: "item", id: cur.id, before: before as Partial<CanvasItem>, after: fields });
 }
 
+/** Stores a number on every thread that lacks one. Like a page's place it follows from the rest of the document, so it
+ *  writes no inverse entry and no undo guards it. */
+function numberThreads(d: Draft): void {
+  const all = Object.values(d.threads), numbers = threadNumbers(all, d.lastThreadNumber);
+  for (const t of all) if (t.number === undefined) d.threads[t.id] = { ...t, number: numbers.get(t.id)! };
+  if (numbers.size) d.lastThreadNumber = Math.max(d.lastThreadNumber ?? 0, ...numbers.values());
+}
+
 function existingThread(d: Draft, id: ThreadId): DraftThread {
+  if (d.threads[id] && d.threads[id].number === undefined) numberThreads(d);
   return d.threads[id] ?? fail("not-found", `thread ${id} not found`);
 }
 
-function touchThread(d: Draft, cur: DraftThread, fields: Partial<ThreadHead>): void {
-  const before: Record<string, unknown> = {};
-  for (const k of Object.keys(fields)) before[k] = (cur as unknown as Record<string, unknown>)[k];
-  d.threads[cur.id] = { ...cur, ...fields };
-  d.entries.push({ kind: "thread", id: cur.id, before: before as Partial<ThreadHead>, after: fields });
+const REOPENED = { resolved: false, resolvedBy: undefined, resolvedAt: undefined, checked: undefined };
+/** Without its undefined fields, so a document in memory equals the one storage reads back. */
+const defined = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+
+/** undefined clears a field. */
+function touchThread(d: Draft, cur: DraftThread, fields: { readonly [K in keyof ThreadHead]?: ThreadHead[K] | undefined }): void {
+  const before = Object.fromEntries(Object.keys(fields).map((k) => [k, (cur as unknown as Record<string, unknown>)[k]]));
+  d.threads[cur.id] = defined({ ...cur, ...fields }) as DraftThread;
+  d.entries.push({ kind: "thread", id: cur.id, before: defined(before) as Partial<ThreadHead>, after: defined(fields) as Partial<ThreadHead> });
 }
 
 /** The only code that deletes a thread: removeThread, removing its first comment, and the removeItems cascade.
@@ -973,12 +997,20 @@ export function checkScreen(raw: unknown): { readonly ok: true; readonly doc: Sc
       const r = pageRect(doc.layout!, i);
       if (it.x !== r.x || it.y !== r.y || it.width !== r.width || it.height !== r.height) fail("invalid", `page ${it.id} is not where its order places it`);
     });
-    const commentIds = new Set<string>();
+    const commentIds = new Set<string>(), numbers = new Set<number>();
+    const counting = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
+    if (doc.lastThreadNumber !== undefined && !counting(doc.lastThreadNumber)) fail("invalid", "bad last comment number");
     const draft = { layout: doc.layout ?? null, items } as unknown as Draft;
     for (const [key, t] of Object.entries(threads) as [string, Thread][]) {
       if (!t || t.id !== key || !CLIENT_ID.test(t.id)) fail("invalid", `thread ${key} has a bad id`);
       checkPosition(draft, t);
       if (typeof t.resolved !== "boolean" || !Number.isFinite(t.createdAt)) fail("invalid", `thread ${key} has a bad head`);
+      if (t.number !== undefined) {
+        if (!counting(t.number) || t.number > (doc.lastThreadNumber ?? 0) || numbers.has(t.number)) fail("invalid", `thread ${key} has a bad or repeated number`);
+        numbers.add(t.number);
+      }
+      if (t.resolvedBy !== undefined) author(t.resolvedBy, `thread ${key}`);
+      if ((t.resolvedAt !== undefined && !Number.isFinite(t.resolvedAt)) || (t.checked !== undefined && typeof t.checked !== "boolean")) fail("invalid", `thread ${key} has a bad resolution`);
       if (!Array.isArray(t.comments) || t.comments.length === 0 || t.comments.length > COMMENTS_PER_THREAD_MAX) fail("invalid", `thread ${key} has a bad comment list`);
       let last = -Infinity;
       for (const c of t.comments) {

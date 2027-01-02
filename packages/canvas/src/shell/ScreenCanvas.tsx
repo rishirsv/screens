@@ -12,7 +12,7 @@ import {
 import { CanvasRuntime, hitTargetOf, isControl, isEditable, safeStore } from "./runtime.ts";
 import { Icon } from "./icons.tsx";
 import { dockAt, Grip, SPOTS, useDock, type DockSpot } from "./Dock.tsx";
-import { CommentLayer, CommentOverlay, CommentsPanel } from "./Comments.tsx";
+import { CommentCount, CommentLayer, CommentOverlay, CommentsPanel } from "./Comments.tsx";
 import { PieceEditor } from "./Layers.tsx";
 import { Compare, InteractPanel, Timeline, useComparing, useTimeline } from "./Interact.tsx";
 import { CopyPrompt } from "./CopyPrompt.tsx";
@@ -387,7 +387,7 @@ export function ScreenCanvas({ client, viewId, onRuntime, leading, trailing, onS
             </div>
             <span className="shell-divider" />
           </>}
-          <button className="button screens-comments-toggle" aria-label="Comments" title="Comments" aria-controls="screens-comments" aria-expanded={commentsOpen} onClick={toggleComments}><Icon name="comment" />{base.threads.filter((t) => !t.resolved && (!presenting || (t.anchor.kind === "item" && t.anchor.itemId === focusId))).length || ""}</button>
+          <button className="button screens-comments-toggle" aria-label="Comments" title="Comments" aria-controls="screens-comments" aria-expanded={commentsOpen} onClick={toggleComments}><Icon name="comment" /><CommentCount threads={base.threads.filter((t) => !presenting || (t.anchor.kind === "item" && t.anchor.itemId === focusId))} /></button>
         </div>
         {!presenting && st.roster.length > 0 && <PresenceRoster rt={rt} roster={st.roster} skew={st.rosterSkew} items={doc.items} following={v.following} hidden={rt.hiddenParticipants} />}
         {!presenting && editId && v.tool !== "interact" && !trying && <PieceEditor key={editId} rt={rt} itemId={editId} panel={focusId !== null && layersOpen && !commentsOpen} />}

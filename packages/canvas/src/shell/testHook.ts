@@ -190,7 +190,7 @@ export function installTestHook(rt: CanvasRuntime): void {
             const pin = pins.get(t.id);
             const els = t.comments.map((c) => shown.get(c.id)).filter((el): el is HTMLElement => !!el);
             const area = areas.get(t.id);
-            d[t.id] = { pin: pin ? "shown" : "hidden", active: pin?.classList.contains("active") ?? false, sync: t.sync,
+            d[t.id] = { pin: pin ? "shown" : "hidden", status: pin?.dataset.status ?? null, number: Number(pin?.querySelector(".screens-pin-number")?.textContent) || null, active: pin?.classList.contains("active") ?? false, sync: t.sync,
               // The comment region as drawn, in world units, rounded.
               area: area ? [Math.round(parseFloat(area.style.width)), Math.round(parseFloat(area.style.height))] : null,
               at: pin ? [Math.round(parseFloat(pin.style.left)), Math.round(parseFloat(pin.style.top))] : null,
@@ -204,6 +204,13 @@ export function installTestHook(rt: CanvasRuntime): void {
           d.popover = popover && pr ? { x: Math.round(pr.x), y: Math.round(pr.y), w: Math.round(pr.width), h: Math.round(pr.height), visible: getComputedStyle(popover).visibility !== "hidden", scroll: messages?.scrollTop ?? 0 } : null;
           d.commentValue = document.querySelector<HTMLTextAreaElement>(".screens-comment-editor textarea")?.value ?? null;
           d.commentNumbers = [...pins.values()].map((el) => el.querySelector(".screens-pin-number")?.textContent);
+          d.stacks = [...document.querySelectorAll<HTMLElement>("[data-stack]")].map((el) => Number(el.dataset.stack));
+          // Where each stack's tip is, in world units, like `at` for a pin.
+          d.stacksAt = [...document.querySelectorAll<HTMLElement>("[data-stack] .comment-stack")].map((el) => { const r = el.getBoundingClientRect(), c = rt.view.camera; return [Math.round((r.left - c.x) / c.z), Math.round((r.bottom - c.y) / c.z)]; });
+          // The Comments list by group, as thread IDs, and the dot on its button.
+          d.commentGroups = Object.fromEntries([...document.querySelectorAll<HTMLElement>(".screens-comments-panel [data-group]")].map((g) => [g.dataset.group!, [...g.querySelectorAll<HTMLElement>("[data-thread-row]")].map((r) => r.dataset.threadRow)]));
+          d.commentCount = document.querySelector(".screens-comments-toggle")?.textContent ?? null;
+          d.commentDot = document.querySelector<HTMLElement>(".screens-comments-toggle .comment-dot")?.dataset.status ?? null;
           d.card = card?.dataset.threadCard ?? null;
           d.composer = active instanceof HTMLTextAreaElement ? active.getAttribute("aria-label") : null;
           // The layers inspector in focus mode: rows in order (pids), their labels, which are hidden or pending, and the details.

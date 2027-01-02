@@ -1,7 +1,7 @@
 // Where a comment pin is. The only code that maps between a stored thread position and a world point.
 // The canvas passes its display rects (so pins ride along in drag previews); MCP and screens-cli pass docRects(doc).
 
-import type { ItemId, Point, Rect, ScreenDoc, ThreadAnchor, ThreadArea } from "./model.ts";
+import type { Author, ItemId, Point, Rect, ScreenDoc, ThreadAnchor, ThreadArea, ThreadId } from "./model.ts";
 
 export interface ThreadPosition { readonly anchor: ThreadAnchor; readonly x: number; readonly y: number; readonly area?: ThreadArea }
 
@@ -44,6 +44,25 @@ export function reanchorArea(area: ThreadArea, from: ThreadAnchor, to: ThreadAnc
   if (!a || !b) return area;
   const r = (v: number) => Math.max(1e-6, Math.round(v * 1e6) / 1e6);
   return { w: r(area.w * a.w / b.w), h: r(area.h * a.h / b.h) };
+}
+
+/** open: waiting for the agent. needs-reply: the agent wrote last. done: an agent resolved it and the person has not
+ *  checked it yet. resolved: closed. */
+export type ThreadStatus = "open" | "needs-reply" | "done" | "resolved";
+export function threadStatus(t: { readonly resolved: boolean; readonly resolvedBy?: Author; readonly checked?: boolean; readonly comments: readonly { readonly author: Author }[] }): ThreadStatus {
+  if (t.resolved) return t.resolvedBy?.kind === "agent" && !t.checked ? "done" : "resolved";
+  return t.comments.at(-1)?.author.kind === "agent" ? "needs-reply" : "open";
+}
+
+interface Numbered { readonly id: ThreadId; readonly number?: number; readonly createdAt: number }
+/** Every thread's number. One without a stored number takes the next free one, in creation order. The only code that
+ *  gives numbers: core stores what this returns, and the canvas shows it for a thread that is still saving. */
+export function threadNumbers(threads: readonly Numbered[], last = 0): ReadonlyMap<ThreadId, number> {
+  const out = new Map<ThreadId, number>();
+  let n = last;
+  for (const t of threads) if (t.number !== undefined) { out.set(t.id, t.number); n = Math.max(n, t.number); }
+  for (const t of threads.filter((x) => x.number === undefined).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))) out.set(t.id, ++n);
+  return out;
 }
 
 /** Committed item rects, for threadPoint over a ScreenDoc. */
