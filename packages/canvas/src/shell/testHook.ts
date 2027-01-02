@@ -205,6 +205,8 @@ export function installTestHook(rt: CanvasRuntime): void {
           d.commentValue = document.querySelector<HTMLTextAreaElement>(".screens-comment-editor textarea")?.value ?? null;
           d.commentNumbers = [...pins.values()].map((el) => el.querySelector(".screens-pin-number")?.textContent);
           d.stacks = [...document.querySelectorAll<HTMLElement>("[data-stack]")].map((el) => Number(el.dataset.stack));
+          // Where each stack's tip is, in world units, like `at` for a pin.
+          d.stacksAt = [...document.querySelectorAll<HTMLElement>("[data-stack] .comment-stack")].map((el) => { const r = el.getBoundingClientRect(), c = rt.view.camera; return [Math.round((r.left - c.x) / c.z), Math.round((r.bottom - c.y) / c.z)]; });
           // The Comments list by group, as thread IDs, and the dot on its button.
           d.commentGroups = Object.fromEntries([...document.querySelectorAll<HTMLElement>(".screens-comments-panel [data-group]")].map((g) => [g.dataset.group!, [...g.querySelectorAll<HTMLElement>("[data-thread-row]")].map((r) => r.dataset.threadRow)]));
           d.commentCount = document.querySelector(".screens-comments-toggle")?.textContent ?? null;
