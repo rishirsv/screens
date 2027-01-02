@@ -378,7 +378,8 @@ export function CommentsPanel({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseD
     <div className="panel-body screens-comment-scroll" onScroll={(e) => scrolling(e.currentTarget)}>
       {compact && !present && view.comment.draft && <Composer key={view.comment.draft.id} rt={rt} label="New comment" draftKey={`new:${view.comment.draft.id}`} disabled={false} />}
       {!rows.length && !view.comment.draft && <span className="screens-muted">{closed ? "Nothing resolved yet" : "No open comments"}</span>}
-      {closed ? rows.map(row) : (["needs-reply", "open", "done"] as const).map((status) => {
+      {/* Open lists a resolved comment only while a reply that would reopen it is unsaved. */}
+      {closed ? rows.map(row) : (["needs-reply", "open", "done", "resolved"] as const).map((status) => {
         const group = rows.filter((t) => threadStatus(t) === status);
         return group.length > 0 && <section key={status} aria-label={STATUS[status]} data-group={status}>
           <div className="comment-group"><i className="comment-dot" data-status={status} /><span>{STATUS[status]}</span>
