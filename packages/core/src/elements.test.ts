@@ -3,6 +3,7 @@ import test from "node:test";
 import { elementAt, layoutKey, measuredLayout, placeThreads, unmeasured, type ObjectLayout } from "./elements.ts";
 import { emptyScreen, type Author, type HtmlSnapshotItem, type Rect, type ScreenDoc } from "./model.ts";
 import { applyInverse, applyOperation, checkScreen, type Operation } from "./operations.ts";
+import { stamp } from "./pieces.ts";
 
 const person: Author = { kind: "person" }, object = "object0a", hex = (c: string) => c.repeat(64);
 const source = (banner: string, button = `<button data-pid="buy">Start free trial</button>`) => `<body data-pid="page">${banner}<main data-pid="card"><h1 data-pid="head">Plans</h1>${button}</main></body>`;
@@ -32,6 +33,14 @@ test("a comment goes on the smallest element that holds its point or its whole a
   assert.equal(elementAt(l, { x: 0.25, y: 0.55, area: { w: 0.1, h: 0.02 } })?.pid, "buy");
   assert.equal(elementAt(l, { x: 0.15, y: 0.45, area: { w: 0.3, h: 0.2 } })?.pid, "card");
   assert.equal(elementAt(l, { x: 0.05, y: 0.9 }), null);
+});
+
+test("an element whose ID a Screen cannot store, or that repeats one, takes no comment until it is stamped", () => {
+  const long = "start-free-trial-button-primary", src = source("", `<button data-pid="${long}">Start free trial</button><p data-pid="head">Again</p>`);
+  const boxes = { page: before.page, head: before.head, [long]: before.buy }, d = start(), l = layout(d, src, boxes);
+  assert.equal(thread(apply(d, on(0.25, 0.55), l).doc).element, undefined);
+  assert.deepEqual([l.unstamped, l.elements.filter((e) => e.pid === "head").length], [true, 1]);
+  assert.equal(layout(d, stamp(src, (n) => `new-${n}`).source, {}).unstamped, false);
 });
 
 test("the pin and its area follow their element, wait while it is gone, and take it up again when it is back", () => {

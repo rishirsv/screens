@@ -8,7 +8,7 @@ import { elementAt, elementOf, layoutKey, type ObjectLayout } from "./elements.t
 import { readDoc } from "./model.ts";
 import { mergeSaved, savedControlsError, savedKey, viewError, type ControlValue, type SavedControls, type TriedView } from "./controls.ts";
 import { PAGE_SIZE, byStack, isPagedLayout, pageOrder, pageRect } from "./pages.ts";
-import { PieceError, applyEdits, checkClassOf, isTextMedia, pieceTree, restoreSteps, row, stamp, type ObjectDelta, type EditInput, type Files, type PieceNode, type PieceStep } from "./pieces.ts";
+import { PID, PieceError, applyEdits, checkClassOf, isTextMedia, pieceTree, restoreSteps, row, stamp, type ObjectDelta, type EditInput, type Files, type PieceNode, type PieceStep } from "./pieces.ts";
 
 /** x and y may be omitted: the item is then placed 80 units right of everything, top-aligned. */
 /** Only the service supplies poster metadata, through Context.posters. */
@@ -789,7 +789,7 @@ const AREA_ITEM_MAX = 1000;
 function checkElement(t: Thread, key: string): void {
   const e = t.element, text = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;
   const size = (v: unknown) => v === undefined || (Number.isFinite(v) && (v as number) >= 0);
-  if (!e || t.anchor.kind !== "item" || !text(e.pid, 24) || !text(e.name, 200) || !text(e.measured, 300) || !Number.isFinite(e.x) || !Number.isFinite(e.y) || !size(e.w) || !size(e.h) || (e.gone !== undefined && e.gone !== true))
+  if (!e || t.anchor.kind !== "item" || !text(e.pid, 24) || !PID.test(e.pid) || !text(e.name, 200) || !text(e.measured, 300) || !Number.isFinite(e.x) || !Number.isFinite(e.y) || !size(e.w) || !size(e.h) || (e.gone !== undefined && e.gone !== true))
     fail("invalid", `thread ${key} has a bad element`);
 }
 

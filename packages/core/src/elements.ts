@@ -4,7 +4,7 @@
 import type { ThreadPosition } from "./comments.ts";
 import { savedKey } from "./controls.ts";
 import type { HtmlSnapshotItem, ItemId, Rect, ScreenDoc, Thread, ThreadElement } from "./model.ts";
-import { pieceName, pieceTree, type PieceNode } from "./pieces.ts";
+import { PID, pieceName, pieceTree, type PieceNode } from "./pieces.ts";
 
 /** One piece of an object and its box, in fractions of the object's size. w or h of 0: it is in the source but not showing. */
 export interface ElementBox { readonly pid: string; readonly name: string; readonly x: number; readonly y: number; readonly w: number; readonly h: number }
@@ -12,7 +12,7 @@ export interface ElementBox { readonly pid: string; readonly name: string; reado
 export interface ObjectLayout {
   /** layoutKey of the content and size measured. */
   readonly key: string;
-  /** Some pieces have no id yet, so they are not listed. An editObject without edits gives them one. */
+  /** Some pieces have no usable id yet, so they are not listed. An editObject without edits gives them one. */
   readonly unstamped: boolean;
   readonly elements: readonly ElementBox[];
 }
@@ -29,13 +29,15 @@ export const layoutKey = (it: Pick<HtmlSnapshotItem, "contentVersion" | "width" 
 
 /** Joins an entry's source with the boxes its page reported, in source order. */
 export function measuredLayout(key: string, source: string, boxes: ReadonlyMap<string, Rect>): ObjectLayout {
-  const elements: ElementBox[] = [];
+  const elements: ElementBox[] = [], seen = new Set<string>();
   const tree = pieceTree(source);
   let unstamped = false;
   const walk = (n: PieceNode) => {
     // A source without a body tag has nowhere to keep an id for the whole page.
-    if (n.pid.startsWith("?")) unstamped ||= n !== tree;
+    // An id that is missing, repeated or not one Screens can store gets replaced by stamping.
+    if (!PID.test(n.pid) || seen.has(n.pid)) unstamped ||= n !== tree;
     else {
+      seen.add(n.pid);
       const b = boxes.get(n.pid), name = pieceName(n);
       elements.push({ pid: n.pid, name: name.length > ELEMENT_NAME_MAX ? `${name.slice(0, ELEMENT_NAME_MAX - 1)}…` : name, x: b?.x ?? 0, y: b?.y ?? 0, w: b?.w ?? 0, h: b?.h ?? 0 });
     }
