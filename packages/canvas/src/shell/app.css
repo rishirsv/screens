@@ -218,6 +218,9 @@ body { background: var(--window); color: var(--text); font: var(--text-md) / var
 .screens-pin-draft { pointer-events: none; z-index: 4; }
 .screens-comment-area { position: absolute; z-index: 3; pointer-events: none; border-radius: min(25%, var(--radius-card) * var(--inv, 1)); border: calc(2px * var(--inv)) solid var(--accent); opacity: 0.55; }
 .screens-comment-area.active { opacity: 1; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.screens-comment-target { position: absolute; z-index: 2; pointer-events: none; outline: calc(1.5px * var(--inv)) solid var(--accent); }
+.screens-comment-target span { position: absolute; left: 0; top: 0; transform-origin: 0 0; transform: scale(var(--inv)) translateY(-100%); max-width: 240px; padding: var(--space-2px) var(--space-6px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--accent-fill); color: var(--on-accent); font-size: var(--text-xs); font-weight: var(--weight-medium); }
+.screens-thread-gone { flex: none; padding: 0 var(--comment-inset) var(--space-1); color: var(--text-secondary); font-size: var(--text-sm); }
 .screens-thread-open { display: flex; flex-direction: column; gap: var(--space-2px); padding: var(--space-1) 0 var(--space-6px); border-radius: var(--radius-item); background: transparent; min-height: 0; }
 .screens-thread-open + .screens-row-button, .screens-row-button + .screens-thread-open, .screens-thread-open + .screens-thread-open { margin-top: var(--space-1); }
 .screens-thread-head { display: flex; align-items: center; gap: var(--space-2); padding-inline: var(--comment-inset); min-height: var(--control-lg); }

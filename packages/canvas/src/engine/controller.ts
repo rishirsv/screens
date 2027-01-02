@@ -519,6 +519,15 @@ function draftFor(g: Extract<Gesture, { kind: "comment-area" }>, doc: BaseDoc, w
   return at.area && at.area.w > 0 && at.area.h > 0 ? at : positionUnder(g.start, doc);
 }
 
+/** Where a comment would go: the draft's place, the region being drawn, the pin being moved, or the point under the pointer. */
+export function commentTarget(s: ViewState, doc: BaseDoc, pointer: Point | null): ThreadPosition | null {
+  const g = s.gesture;
+  if (g?.kind === "comment-area") return draftFor(g, doc, policy(s, doc).worldMarks);
+  if (g?.kind === "pin-drag") return g.preview && positionUnder(g.preview, doc);
+  if (s.comment.draft) return s.comment.draft;
+  return !g && s.tool === "comment" && pointer ? positionUnder(screenToWorld(pointer, s.camera), doc) : null;
+}
+
 function startPinDrag(s: ViewState, p: PointerSample, threadId: ThreadId, doc: BaseDoc, fx: Effect[]): ViewState {
   const t = doc.threadById.get(threadId);
   const start = t && threadPoint(t, (id) => doc.byId.get(id)?.rect);

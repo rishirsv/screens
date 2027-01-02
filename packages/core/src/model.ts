@@ -95,6 +95,20 @@ export type ThreadAnchor = StrokeAnchor;
 /** Width and height of a thread's comment region, in its anchor's units. */
 export interface ThreadArea { readonly w: number; readonly h: number }
 
+/** The piece of an object a comment is on. x and y are where the pin is inside it, w and h the comment region's size, all in
+ *  fractions of the piece, so the pin follows it when the object changes. */
+export interface ThreadElement {
+  /** data-pid. */
+  readonly pid: string;
+  /** What the piece was called when the comment was put on it. */
+  readonly name: string;
+  readonly x: number; readonly y: number; readonly w?: number; readonly h?: number;
+  /** layoutKey of the version of the object the thread's own x, y and area were last worked out from. */
+  readonly measured: string;
+  /** That version no longer has the piece. The pin stays at its last place until the piece is back. */
+  readonly gone?: true;
+}
+
 /** Text is trimmed, 1 to COMMENT_MAX characters, shown as text only. */
 export interface Comment { readonly id: CommentId; readonly author: Author; readonly text: string; readonly createdAt: number;
   /** The control settings the writer was looking at, when they chose to include them. */
@@ -115,6 +129,8 @@ export interface Thread {
   /** The comment region, if the person drew one: a region whose bounds start at the pin (x, y) and runs w by h,
    *  in the same units as x and y. */
   readonly area?: ThreadArea;
+  /** Absent on the canvas, on images, on blank parts of an object, and on threads written before Screens recorded it. */
+  readonly element?: ThreadElement;
   readonly resolved: boolean;
   /** Who resolved it and when. Absent while open, and on threads resolved before Screens recorded it. */
   readonly resolvedBy?: Author;

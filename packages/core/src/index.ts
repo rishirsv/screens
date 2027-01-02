@@ -2,6 +2,7 @@ export * from "./model.ts";
 export * from "./limits.ts";
 export * from "./operations.ts";
 export * from "./comments.ts";
+export * from "./elements.ts";
 export * from "./image.ts";
 export * from "./library.ts";
 export * from "./library-view.ts";

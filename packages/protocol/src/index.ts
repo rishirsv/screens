@@ -167,6 +167,9 @@ export type ClientMessage =
   /** The object's picture at its committed size. A requested version or size (widthxheight) must match.
    *  pieces crops it to their union. Answer: PosterAnswer. */
   | { readonly t: "poster"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId; readonly pieces?: readonly string[]; readonly contentVersion?: string; readonly size?: string }
+  /** Where each piece of the object is at its committed content and size. Comments on its pieces are up to date once it answers.
+   *  Answer: ObjectLayout, or null when it cannot be measured. */
+  | { readonly t: "layout"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId }
   /** An object's declared controls with their defaults and saved values. Answer: { controls: string }, "" when it declares none. */
   | { readonly t: "controls"; readonly reqId: string; readonly screenId: ScreenId; readonly itemId: ItemId }
   /** Runs a fresh copy of an object with real input. Saves nothing. Answer: TryAnswer. */

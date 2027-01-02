@@ -14,7 +14,7 @@ import { currentPosterHash } from "@screens/core";
 import { guide, GUIDE_TOPICS, openingCanvas, type Host } from "./guide.ts";
 import { connectLocalService, contentVersionOf, isArchive, newId, PRESENCE_INCOMING_MS, PRESENCE_STATUS_MS, type Outcome, type Service, type SnapshotCheck } from "@screens/client";
 import { bundle, ensureService, type Registry } from "@screens/service";
-import { FRAGMENT_MAX, MONTAGE_SIZE, MONTAGE_SIZE_MAX, MONTAGE_SIZE_MIN, docRects, imageInfo, normalizeBundlePath, outline, pieceSource, pieceTree, threadNumbers, threadPoint, threadStatus, usedIn, type AssetManifest, type ControlValue, type ControlValues, type EditInput, type HtmlSnapshotItem, type ItemId, type LibraryOperation, type LibraryRef, type MediaEntry, type Operation, type Rect, type ScreenDoc, type Thread, type ThreadPosition } from "@screens/core";
+import { FRAGMENT_MAX, MONTAGE_SIZE, MONTAGE_SIZE_MAX, MONTAGE_SIZE_MIN, docRects, imageInfo, normalizeBundlePath, outline, pieceSource, pieceTree, threadNumbers, threadPoint, threadStatus, unmeasured, usedIn, type AssetManifest, type ControlValue, type ControlValues, type EditInput, type HtmlSnapshotItem, type ItemId, type LibraryOperation, type LibraryRef, type MediaEntry, type Operation, type PieceNode, type Rect, type ScreenDoc, type Thread, type ThreadPosition } from "@screens/core";
 
 /** Host-specific text comes from the plugin's --host argument, never from guessing the client. */
 const hostArg = process.argv.indexOf("--host");
@@ -234,14 +234,50 @@ function positionFromInput(doc: ScreenDoc, itemId: ItemId | undefined, x: number
   return { anchor: { kind: "item", itemId }, x: it ? round(x / it.width, 6) : x, y: it ? round(y / it.height, 6) : y };
 }
 
+/** itemId → element id → its text, for objects with comments on their elements. */
+type ElementText = ReadonlyMap<string, ReadonlyMap<string, string>>;
+/** A Screen whose comments are all on their elements as they are now, with what those elements say. */
+async function readComments(s: Service, id: string): Promise<{ doc: ScreenDoc; elements: ElementText }> {
+  let doc = await s.read(id);
+  const stale = unmeasured(doc);
+  if (stale.length) { await Promise.all(stale.map((itemId) => s.layout(id, itemId).catch(() => null))); doc = await s.read(id); }
+  const commented = new Set(Object.values(doc.threads).flatMap((t) => (t.element && t.anchor.kind === "item" ? [t.anchor.itemId] : [])));
+  const elements = new Map(await Promise.all([...commented].map(async (itemId): Promise<[string, ReadonlyMap<string, string>]> => {
+    const it = doc.items[itemId] as HtmlSnapshotItem, texts = new Map<string, string>();
+    const walk = (n: PieceNode) => { texts.set(n.pid, n.label); n.children.forEach(walk); };
+    walk(pieceTree(Buffer.from(await s.readContent(it.assetManifest[it.entry]!.hash)).toString("utf8")));
+    return [itemId, texts];
+  // An object whose file is missing still has readable comments.
+  }).map((p) => p.catch(() => null))).then((all) => all.filter((x) => x !== null)));
+  return { doc, elements };
+}
+/** Where a comment tool's caller wants the pin: an element of an object, or a point. */
+async function commentPlace(s: Service, a: { screenId: string; itemId?: string; elementId?: string; x?: number; y?: number }): Promise<ThreadPosition & { piece?: string }> {
+  const doc = await s.read(a.screenId);
+  if (a.elementId === undefined) {
+    if (a.x === undefined || a.y === undefined) throw new Error("give x and y, or itemId with elementId");
+    return positionFromInput(doc, a.itemId, a.x, a.y);
+  }
+  if (a.itemId === undefined) throw new Error("elementId needs itemId");
+  const layout = await s.layout(a.screenId, a.itemId), e = layout?.elements.find((x) => x.pid === a.elementId);
+  if (!layout) throw new Error("the object could not be measured; give x and y instead");
+  if (!e) throw new Error(`no element ${a.elementId} in ${a.itemId}; read_object lists its pieces`);
+  if (e.w <= 0 || e.h <= 0) throw new Error(`element ${a.elementId} is not showing; give x and y instead`);
+  const inside = (v: number) => Math.min(1, Math.max(0, round(v, 6)));
+  const at = a.x !== undefined && a.y !== undefined ? positionFromInput(doc, a.itemId, a.x, a.y) : { anchor: { kind: "item" as const, itemId: a.itemId }, x: inside(e.x + e.w / 2), y: inside(e.y + e.h / 2) };
+  return { ...at, piece: a.elementId };
+}
+
 /** A thread as the agent reads it: the stored anchor, plus where the pin is now in item pixels or world units. */
-function threadView(doc: ScreenDoc, t: Thread) {
+function threadView(doc: ScreenDoc, t: Thread, elements: ElementText) {
   const it = t.anchor.kind === "item" ? doc.items[t.anchor.itemId] : undefined;
   const w = threadPoint(t, docRects(doc));
   return {
     threadId: t.id, number: threadNumbers(Object.values(doc.threads), doc.lastThreadNumber).get(t.id)!, status: threadStatus(t),
     anchor: it ? { itemId: it.id, title: it.title, x: t.x, y: t.y } : null,
     at: it ? { x: round(t.x * it.width), y: round(t.y * it.height) } : { x: round(t.x), y: round(t.y) },
+    // The element the person commented on. text is what it says now.
+    element: t.element && it ? { id: t.element.pid, name: t.element.name, exists: elements.get(it.id)?.has(t.element.pid) ?? !t.element.gone, text: elements.get(it.id)?.get(t.element.pid) ?? null } : null,
     world: w ? { x: round(w.x), y: round(w.y) } : null,
     // The region the person circled, from the pin: item pixels on an item, else world units.
     area: t.area ? (it ? { w: round(t.area.w * it.width), h: round(t.area.h * it.height) } : { w: round(t.area.w), h: round(t.area.h) }) : null,
@@ -253,7 +289,7 @@ function threadView(doc: ScreenDoc, t: Thread) {
 const newestFirst = (doc: ScreenDoc) => Object.values(doc.threads).sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));
 
 /** Open threads the person can see: pinned inside the viewport, or on the focused or a selected item. Nearest the centre first. */
-function nearbyThreads(doc: ScreenDoc, view: { viewport: Rect; focused: string | null; selection: readonly string[] }) {
+function nearbyThreads({ doc, elements }: { doc: ScreenDoc; elements: ElementText }, view: { viewport: Rect; focused: string | null; selection: readonly string[] }) {
   const v = view.viewport, cx = v.x + v.w / 2, cy = v.y + v.h / 2, rects = docRects(doc);
   const near = Object.values(doc.threads).flatMap((t) => {
     if (t.resolved) return [];
@@ -262,15 +298,15 @@ function nearbyThreads(doc: ScreenDoc, view: { viewport: Rect; focused: string |
     const inside = p.x >= v.x && p.x <= v.x + v.w && p.y >= v.y && p.y <= v.y + v.h;
     return onItem || inside ? [{ t, d: Math.hypot(p.x - cx, p.y - cy) }] : [];
   });
-  return near.sort((a, b) => a.d - b.d).slice(0, 20).map((n) => threadView(doc, n.t));
+  return near.sort((a, b) => a.d - b.d).slice(0, 20).map((n) => threadView(doc, n.t, elements));
 }
 
 /** A comment mutation's result: the operation's own outcome, plus `current`, the thread as it is now (null once it is gone).
  *  A replay returns the original outcome; its `current` may show later edits. */
 const threadResult = (screenId: string, threadId: string): Format => async (s, o, extra) => {
   if (o.status !== "committed") return failure({ ...extra, ...o });
-  const doc = await s.read(screenId); const t = doc.threads[threadId];
-  return text({ ...extra, ...o, current: { revision: doc.revision, thread: t ? threadView(doc, t) : null } });
+  const { doc, elements } = await readComments(s, screenId), t = doc.threads[threadId];
+  return text({ ...extra, ...o, current: { revision: doc.revision, thread: t ? threadView(doc, t, elements) : null } });
 };
 
 
@@ -764,28 +800,29 @@ server.registerTool("get_view", { description: "What the person sees in the open
     const app = viewSurface(browser);
     const id = given ?? (await s.views()).find((v) => app === undefined || v.app === app)?.screenId;
     if (!id) return text({ open: false, view: null, screenId: null });
-    const [ctx, doc] = await Promise.all([s.readContext(id, laneFor(id, [], false), app), s.read(id)]);
-    return text({ screenId: id, ...ctx, revision: doc.revision, comments: ctx.view ? nearbyThreads(doc, ctx.view) : [] });
+    const [ctx, read] = await Promise.all([s.readContext(id, laneFor(id, [], false), app), readComments(s, id)]);
+    return text({ screenId: id, ...ctx, revision: read.doc.revision, comments: ctx.view ? nearbyThreads(read, ctx.view) : [] });
   });
 
-const point = { x: z.number().describe("Item pixels from the item's top-left when itemId is given, else world units"), y: z.number() };
+const point = { x: z.number().optional().describe("Item pixels from the item's top-left when itemId is given, else world units. Not needed with elementId"), y: z.number().optional(),
+  elementId: z.string().optional().describe("An element of the object itemId: the pid of a piece, from read_object. Without x and y the pin goes in its middle") };
 
 server.registerTool("list_comments", {
-  description: "Read comment threads, newest first: each thread's number as the person sees it, its status (open, needs-reply: you wrote last, done: you resolved it and the person has not checked it, resolved), its anchor, where its pin is now and every comment. Optionally only threads on one item, or only open or resolved ones. A comment written while interacting carries view: the state and control values the person had, and current: false if the object changed since.",
+  description: "Read comment threads, newest first: each thread's number as the person sees it, its status (open, needs-reply: you wrote last, done: you resolved it and the person has not checked it, resolved), its anchor, the element it is on (id is the pid of the piece, with its name, its text now, and whether it still exists), where its pin is now and every comment. A pin follows its element when you change the object, so keep the pid of an element with a comment. Optionally only threads on one item, or only open or resolved ones. A comment written while interacting carries view: the state and control values the person had, and current: false if the object changed since.",
   inputSchema: { screenId, itemId: z.string().optional(), resolved: z.boolean().optional() },
 }, async ({ screenId, itemId, resolved }) => {
-  const doc = await (await service()).read(screenId);
+  const { doc, elements } = await readComments(await service(), screenId);
   const threads = newestFirst(doc).filter((t) => (itemId === undefined || (t.anchor.kind === "item" && t.anchor.itemId === itemId)) && (resolved === undefined || t.resolved === resolved));
-  return text({ revision: doc.revision, threads: threads.map((t) => threadView(doc, t)) });
+  return text({ revision: doc.revision, threads: threads.map((t) => threadView(doc, t, elements)) });
 });
 
 server.registerTool("add_comment", {
-  description: "Start a comment thread, pinned to an item (itemId, with x/y in item pixels) or to the canvas (world x/y). Only when the person asked you to comment.",
+  description: "Start a comment thread, pinned to an element of an object (itemId with elementId), to an item (itemId, with x/y in item pixels) or to the canvas (world x/y). Only when the person asked you to comment.",
   inputSchema: { screenId, text: z.string(), itemId: z.string().optional(), ...point, opId },
 }, async (a) => {
   const opId = a.opId ?? newId(), id = recordIdFor(opId, "t"), commentId = recordIdFor(opId, "c");
-  const doc = await (await service()).read(a.screenId);
-  return mutate(a.screenId, { type: "addThread", thread: { id, ...positionFromInput(doc, a.itemId, a.x, a.y), comment: { id: commentId, text: a.text } } },
+  const at = await commentPlace(await service(), a);
+  return mutate(a.screenId, { type: "addThread", thread: { id, ...at, comment: { id: commentId, text: a.text } } },
     opId, { id, threadId: id, commentId }, threadResult(a.screenId, id), callerRequest("add_comment", a));
 });
 
@@ -809,11 +846,11 @@ server.registerTool("resolve_comment", {
 }, async (a) => mutate(a.screenId, { type: "resolveThread", threadId: a.threadId, resolved: a.resolved ?? true }, a.opId, { threadId: a.threadId }, threadResult(a.screenId, a.threadId)));
 
 server.registerTool("move_comment", {
-  description: "Move a comment pin: onto an item (itemId, with x/y in item pixels) or onto the canvas (world x/y). Only when the person asked you to.",
+  description: "Move a comment pin: onto an element of an object (itemId with elementId), onto an item (itemId, with x/y in item pixels) or onto the canvas (world x/y). Only when the person asked you to.",
   inputSchema: { screenId, threadId: z.string(), itemId: z.string().optional(), ...point, opId },
 }, async (a) => {
-  const doc = await (await service()).read(a.screenId);
-  return mutate(a.screenId, { type: "moveThread", threadId: a.threadId, ...positionFromInput(doc, a.itemId, a.x, a.y) }, a.opId, { threadId: a.threadId },
+  const at = await commentPlace(await service(), a);
+  return mutate(a.screenId, { type: "moveThread", threadId: a.threadId, ...at }, a.opId, { threadId: a.threadId },
     threadResult(a.screenId, a.threadId), callerRequest("move_comment", a));
 });
 

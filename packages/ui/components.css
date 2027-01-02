@@ -883,6 +883,8 @@ button {
 .comment-pin[data-status="needs-reply"], .comment-number[data-status="needs-reply"], .comment-dot[data-status="needs-reply"] { background: var(--comment-reply); color: var(--on-comment-reply); }
 .comment-pin[data-status="done"], .comment-number[data-status="done"], .comment-dot[data-status="done"] { background: var(--comment-done); }
 .comment-pin[data-status="resolved"] { background: var(--surface); color: var(--text-secondary); }
+/* Hollow: what it pointed at is no longer in the design. */
+.comment-pin[data-gone] { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
 .comment-number[data-status="resolved"], .comment-dot[data-status="resolved"] { background: var(--control-active); color: var(--text-secondary); }
 .comment-number, .comment-dot { flex: none; background: var(--accent-fill); color: var(--on-accent); }
 .comment-number {

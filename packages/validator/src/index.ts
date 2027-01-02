@@ -9,7 +9,7 @@
 // content needs no capability. Anything else a page asks for is refused and reported.
 
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright-core";
-import { NOTHING_DECLARED, declare, fitSaved, mergeSaved, pathValueError, type AssetManifest, type ControlValues, type Declared, type SavedControls, type SnapshotWarning } from "@screens/core";
+import { NOTHING_DECLARED, declare, fitSaved, mergeSaved, pathValueError, type AssetManifest, type ControlValues, type Declared, type Rect, type SavedControls, type SnapshotWarning } from "@screens/core";
 import { runSteps, type TryReport, type TryStep } from "./try.ts";
 export { TRY_LOOKS_MAX, TRY_STEPS_MAX, type TryStep } from "./try.ts";
 import { HOST_CSP, hostResponse, inlineBundle, withSaved } from "@screens/frames";
@@ -57,7 +57,9 @@ export type PdfResult = { readonly status: "printed"; readonly bytes: Uint8Array
 export type Check =
   | { readonly status: "loaded"; readonly poster: PosterImage | null; readonly warnings: readonly SnapshotWarning[];
       /** What the page declared for a person to try, and the saved values and state it no longer takes. */
-      readonly declared: Declared; readonly dropped: readonly string[] }
+      readonly declared: Declared; readonly dropped: readonly string[];
+      /** data-pid → its box in fractions of the page's size, 0 by 0 when it is not showing. null when the page did not answer. */
+      readonly boxes: ReadonlyMap<string, Rect> | null }
   | { readonly status: "not-loaded"; readonly reason: string; readonly warnings: readonly SnapshotWarning[] }
   | { readonly status: "unchecked"; readonly warnings: readonly SnapshotWarning[] };
 
@@ -374,6 +376,17 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
     })());
 
     const dropped = fitSaved(active.declared, page.saved).dropped;
+    // A page may repeat an id, such as a list its script fills. The first one that shows stands for it.
+    const found = snap && await within(SETTLE_MS, snap.evaluate(() => {
+      const out: Record<string, [number, number, number, number]> = {};
+      for (const el of document.querySelectorAll("[data-pid]")) {
+        const id = el.getAttribute("data-pid")!; if (out[id]?.[2]) continue;
+        const r = el.getBoundingClientRect(), shows = r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true });
+        out[id] = shows ? [r.left, r.top, r.width, r.height] : [0, 0, 0, 0];
+      }
+      return out;
+    }).catch(() => null));
+    const boxes = found ? new Map(Object.entries(found).map(([id, [x, y, bw, bh]]) => [id, { x: x / page.width, y: y / page.height, w: bw / page.width, h: bh / page.height }])) : null;
     try {
       // A crop: the union of the asked pieces' boxes, padded a little and kept inside the viewport.
       const want = page.clip?.filter((id) => /^[a-z][a-z0-9-]{0,23}$/.test(id)) ?? [];
@@ -396,11 +409,11 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
       const bytes = Buffer.from(shot.data, "base64");
       reusable = !active.crashed;
       const size = clip ? { width: Math.round(clip.width * dsf), height: Math.round(clip.height * dsf) } : { width: Math.round(w * dsf), height: Math.round(h * dsf) };
-      return { status: "loaded", poster: { bytes, mediaType: page.still ? "image/png" : "image/jpeg", ...size, ...(clip ? { rect: { x: clip.x, y: clip.y, w: clip.width, h: clip.height } } : {}) }, warnings: warnings.list(), declared: active.declared, dropped };
+      return { status: "loaded", poster: { bytes, mediaType: page.still ? "image/png" : "image/jpeg", ...size, ...(clip ? { rect: { x: clip.x, y: clip.y, w: clip.width, h: clip.height } } : {}) }, warnings: warnings.list(), declared: active.declared, dropped, boxes };
     } catch {
       warnings.add("poster", "the page loaded but its poster could not be captured");
       reusable = !active.crashed;
-      return { status: "loaded", poster: null, warnings: warnings.list(), declared: active.declared, dropped };
+      return { status: "loaded", poster: null, warnings: warnings.list(), declared: active.declared, dropped, boxes };
     }
   } finally {
     if (slot) {

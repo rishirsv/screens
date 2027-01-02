@@ -1,10 +1,11 @@
 // Native Screens annotations. Pins share the canvas camera; conversations are screen-space chrome.
 // All writes dispatch through the engine and service. Unsent text belongs to the view, not a mounted textarea.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { threadArea, threadPoint, threadStatus, type Author, type Rect, type SavedControls, type ThreadStatus } from "@screens/core";
-import { isUnsaved, panelThreads, presentThread, renderDocOf, stackPins, type BaseDoc, type Command, type DisplayThread, type PinTip, type ViewState } from "../engine/index.ts";
+import { elementAt, threadArea, threadPoint, threadStatus, type Author, type Rect, type SavedControls, type ThreadStatus } from "@screens/core";
+import { commentTarget, isUnsaved, panelThreads, presentThread, renderDocOf, stackPins, type BaseDoc, type Command, type DisplayThread, type PinTip, type ViewState } from "../engine/index.ts";
 import type { CanvasRuntime } from "./runtime.ts";
 import type { ChatResult } from "./chat.ts";
+import { hitTargetOf } from "./runtime.ts";
 import { Icon } from "./icons.tsx";
 
 const authorName = (a: Author) => a.kind === "agent" ? a.name.charAt(0).toUpperCase() + a.name.slice(1) : "You";
@@ -28,9 +29,10 @@ function useScrollActivity() {
     timer.current = setTimeout(() => { delete el.dataset.scrolling; }, 700);
   };
 }
-const targetOf = (t: DisplayThread, doc: BaseDoc) => t.anchor.kind === "item" ? doc.byId.get(t.anchor.itemId)?.title ?? "" : "Canvas";
+const targetOf = (t: DisplayThread, doc: BaseDoc) => [t.element?.name, t.anchor.kind === "item" ? doc.byId.get(t.anchor.itemId)?.title : "Canvas"].filter(Boolean).join(", ");
 
 const STATUS: Readonly<Record<ThreadStatus, string>> = { open: "Open", "needs-reply": "Needs your reply", done: "Done, to check", resolved: "Resolved" };
+const GONE = "The part this was on is gone.";
 const numberOf = (t: DisplayThread, doc: BaseDoc) => doc.threadNumbers.get(t.id) ?? 0;
 const NumberBadge = ({ t, doc }: { t: DisplayThread; doc: BaseDoc }) => <span className="comment-number" data-status={threadStatus(t)}>{numberOf(t, doc)}</span>;
 
@@ -65,10 +67,35 @@ export function CommentLayer({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseDo
   return <>
     {doc.threads.map((t) => <Pin key={t.id} rt={rt} t={t} stacked={stacked.has(t.id)} doc={doc} view={view} />)}
     {stacks.map((ids) => <Stack key={ids.join()} rt={rt} threads={ids.map((id) => doc.threadById.get(id)!)} doc={doc} view={view} />)}
+    <Target rt={rt} doc={doc} view={view} />
     {g?.kind === "comment-area" && g.rect && <Area r={g.rect} active />}
     {area && <Area r={area} active />}
     {point && <div className="comment-pin new screens-pin screens-pin-draft" style={{ left: point.x, top: point.y }}><Icon name="comment" /></div>}
   </>;
+}
+
+/** Outlines and names the element a comment would go on. Blank parts, images and the canvas have none. */
+function Target({ rt, doc, view }: { rt: CanvasRuntime; doc: BaseDoc; view: ViewState }) {
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null), [, measured] = useState(0);
+  const picking = view.tool === "comment" && !view.comment.draft && !view.gesture;
+  useEffect(() => rt.elements.subscribe(() => measured((n) => n + 1)), [rt]);
+  useEffect(() => {
+    if (!picking) return;
+    let frame = 0;
+    const move = (e: PointerEvent) => {
+      const stage = rt.stage, hit = e.pointerType !== "touch" && stage?.contains(e.target as Node) ? hitTargetOf(e.target) : "excluded";
+      const r = stage?.getBoundingClientRect(), at = r && hit !== "excluded" && hit.kind !== "thread" ? { x: e.clientX - r.left, y: e.clientY - r.top } : null;
+      cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setPointer(at));
+    };
+    addEventListener("pointermove", move);
+    return () => { removeEventListener("pointermove", move); cancelAnimationFrame(frame); setPointer(null); };
+  }, [rt, picking]);
+  const at = commentTarget(view, doc, picking ? pointer : null), itemId = at?.anchor.kind === "item" ? at.anchor.itemId : null;
+  // Asked for once the pointer is on the object, and again when its content or size changes.
+  useEffect(() => { if (itemId) rt.elements.want(itemId); });
+  const layout = itemId ? rt.elements.of(itemId) : null, r = itemId ? doc.byId.get(itemId)?.rect : undefined, e = at && layout && elementAt(layout, at);
+  if (!e || !r) return null;
+  return <div className="screens-comment-target" data-element={e.pid} aria-hidden="true" style={{ left: r.x + e.x * r.w, top: r.y + e.y * r.h, width: e.w * r.w, height: e.h * r.h }}><span>{e.name}</span></div>;
 }
 
 /** Overlapping pins as one. A press zooms in until they part, or lists them when they share a spot. */
@@ -110,9 +137,9 @@ function Pin({ rt, t, stacked, doc, view }: { rt: CanvasRuntime; t: DisplayThrea
   return <>
     {shown && <Area r={shown} active={p.active} dimmed={p.dimmed || status === "resolved"} thread={t.id} />}
     {!stacked && <div className={["comment-pin", "screens-pin", p.active && "active"].filter(Boolean).join(" ")}
-      data-hit={`thread:${t.id}`} data-thread={t.id} data-sync={sync} data-status={status}
+      data-hit={`thread:${t.id}`} data-thread={t.id} data-sync={sync} data-status={status} data-gone={t.element?.gone}
       style={{ left: p.point.x, top: p.point.y, opacity: p.dimmed ? 0.45 : 1 }}>
-      <span className="screens-pin-number" role="button" tabIndex={0} aria-label={`Comment ${number} by ${authorName(first.author)}. ${STATUS[status]}`} aria-expanded={p.active}
+      <span className="screens-pin-number" role="button" tabIndex={0} aria-label={`Comment ${number} by ${authorName(first.author)}. ${STATUS[status]}${t.element?.gone ? `. ${GONE}` : ""}`} aria-expanded={p.active}
         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}>{number}</span>
       {!p.active && <button className="screens-comment-preview" aria-label={`Open comment ${number}`} onClick={open}>
         <span>{first.text}</span>{t.comments.length > 1 && <span className="screens-muted">{t.comments.length - 1} {t.comments.length === 2 ? "reply" : "replies"}</span>}
@@ -220,6 +247,7 @@ function ThreadDetail({ rt, t, doc, view, readOnly = false }: { rt: CanvasRuntim
         {!closed && <Icon name="check" />}{closed ? "Reopen" : "Resolve"}</button>}
       <button className="icon-button small" aria-label="Close" onClick={() => dispatch(rt, { kind: "open-thread", threadId: null })}><Icon name="x" /></button>
     </div>
+    {t.element?.gone && <div className="screens-thread-gone" role="status">{GONE}</div>}
     <div ref={scrollRef} className="screens-thread-messages screens-comment-scroll" role="region" aria-label="Conversation" tabIndex={0} onScroll={(e) => {
       const el = e.currentTarget;
       followReplies.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 16;

@@ -16,6 +16,16 @@ test("only open comments go to the chat, each naming its own thread", () => {
   assert.equal(threadOfBlock(`Note\n${blocks[0]!.text}`, SCREEN), null);
 });
 
+test("a comment on an element names it, its ID and whether it is still there", () => {
+  const on = { anchor: { kind: "item" as const, itemId: "item0001" }, element: { pid: "buy", name: "Start free trial", x: 0, y: 0, measured: "k" } };
+  const d = { ...doc(thread(1, [[person, "a"]], on), thread(2, [[person, "b"]], { ...on, element: { ...on.element, gone: true } })), items: { item0001: { id: "item0001", title: "Pricing" } } } as unknown as ScreenDoc;
+  const [there, gone] = commentBlocks(d);
+  assert.equal(there!.title, "1. Start free trial, Pricing");
+  assert.match(there!.text, /itemId item0001, elementId buy\) on “Start free trial” in “Pricing”\n/);
+  assert.match(gone!.text, /on “Start free trial”, which is no longer in “Pricing”\n/);
+  assert.equal(threadOfBlock(there!.text, SCREEN), "thread01");
+});
+
 test("a message keeps within the limit: comments by ID when they are long, and none when even the IDs are", () => {
   const long = (n: number) => doc(...Array.from({ length: n }, (_, i) => thread(i + 1, [[person, "x".repeat(2000)]])));
   const byId = long(5), many = long(900);
