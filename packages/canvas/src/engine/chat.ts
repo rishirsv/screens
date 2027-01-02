@@ -15,9 +15,10 @@ export function commentBlocks(doc: ScreenDoc): readonly CommentBlock[] {
   const threads = Object.values(doc.threads), numbers = threadNumbers(threads, doc.lastThreadNumber);
   return threads.filter((t) => threadStatus(t) === "open").sort((a, b) => numbers.get(a.id)! - numbers.get(b.id)!).map((t) => {
     const item = t.anchor.kind === "item" ? doc.items[t.anchor.itemId] : undefined, n = numbers.get(t.id)!;
-    const place = item ? item.title || "Untitled" : "Canvas";
-    return { threadId: t.id, title: `${n}. ${place}`,
-      text: [`Screens comment ${n} (screenId ${doc.id}, threadId ${t.id}${item ? `, itemId ${item.id}` : ""}) on “${place}”`,
+    const design = item ? item.title || "Untitled" : "Canvas", el = item && t.element;
+    const on = !el ? `“${design}”` : el.gone ? `“${el.name}”, which is no longer in “${design}”` : `“${el.name}” in “${design}”`;
+    return { threadId: t.id, title: `${n}. ${el ? `${el.name}, ` : ""}${design}`,
+      text: [`Screens comment ${n} (screenId ${doc.id}, threadId ${t.id}${item ? `, itemId ${item.id}` : ""}${el ? `, elementId ${el.pid}` : ""}) on ${on}`,
         ...t.comments.map((c) => `${c.author.kind === "person" ? "Me" : c.author.name || "Agent"}: ${c.text}`)].join("\n") };
   });
 }

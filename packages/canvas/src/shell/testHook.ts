@@ -186,11 +186,16 @@ export function installTestHook(rt: CanvasRuntime): void {
           const areas = new Map([...document.querySelectorAll<HTMLElement>("[data-area-thread]")].map((el) => [el.dataset.areaThread!, el]));
           // Every comment region shown, in world units: the draft's, a gesture's and each thread's.
           d.areas = [...document.querySelectorAll<HTMLElement>(".screens-comment-area")].map((el) => [Math.round(parseFloat(el.style.width)), Math.round(parseFloat(el.style.height))]);
+          // The element outlined as the one a comment would go on: its id, name and box in world units.
+          const target = document.querySelector<HTMLElement>(".screens-comment-target");
+          d.target = target ? { id: target.dataset.element, name: target.textContent, box: [target.style.left, target.style.top, target.style.width, target.style.height].map((v) => Math.round(parseFloat(v))) } : null;
+          d.cardTitle = card?.querySelector(".comment-target")?.textContent ?? null;
+          d.cardNotice = card?.querySelector(".screens-thread-gone")?.textContent ?? null;
           for (const t of rt.doc().threads) {
             const pin = pins.get(t.id);
             const els = t.comments.map((c) => shown.get(c.id)).filter((el): el is HTMLElement => !!el);
             const area = areas.get(t.id);
-            d[t.id] = { pin: pin ? "shown" : "hidden", status: pin?.dataset.status ?? null, number: Number(pin?.querySelector(".screens-pin-number")?.textContent) || null, active: pin?.classList.contains("active") ?? false, sync: t.sync,
+            d[t.id] = { pin: pin ? "shown" : "hidden", status: pin?.dataset.status ?? null, number: Number(pin?.querySelector(".screens-pin-number")?.textContent) || null, active: pin?.classList.contains("active") ?? false, gone: pin?.dataset.gone !== undefined, sync: t.sync,
               // The comment region as drawn, in world units, rounded.
               area: area ? [Math.round(parseFloat(area.style.width)), Math.round(parseFloat(area.style.height))] : null,
               at: pin ? [Math.round(parseFloat(pin.style.left)), Math.round(parseFloat(pin.style.top))] : null,

@@ -1,7 +1,7 @@
 // What the canvas shows, derived where it is read. Never stored.
 // base = committed ⊕ newest pending op per item ⊕ remote transients. render = base ⊕ the active gesture preview.
 
-import { PAGE_SIZE, byStack, pageRect, reanchorArea, reorderedZ, threadNumbers, threadStatus, type Author, type Layout, type CanvasItem, type Comment, type CommentId, type ItemId, type Operation, type Placement, type Point, type Rect, type ScreenDoc, type StrokeAnchor, type StrokeId, type StrokePoint, type Thread, type ThreadAnchor, type ThreadArea, type ThreadId } from "@screens/core";
+import { PAGE_SIZE, byStack, pageRect, reanchorArea, reorderedZ, threadNumbers, threadStatus, type Author, type Layout, type CanvasItem, type Comment, type CommentId, type ItemId, type Operation, type Placement, type Point, type Rect, type ScreenDoc, type StrokeAnchor, type StrokeId, type StrokePoint, type Thread, type ThreadAnchor, type ThreadArea, type ThreadElement, type ThreadId } from "@screens/core";
 import { sortItems } from "./geometry.ts";
 
 export type Sync = "committed" | "pending" | "failed";
@@ -18,7 +18,7 @@ export interface DisplayStroke {
 export interface DisplayComment extends Comment { readonly sync: Sync; readonly removing: boolean }
 /** A thread as shown. A failed new thread or reply stays, marked failed, until Retry or Dismiss, so typed text never vanishes. */
 export interface DisplayThread {
-  readonly id: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number; readonly area?: ThreadArea;
+  readonly id: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number; readonly area?: ThreadArea; readonly element?: ThreadElement;
   readonly resolved: boolean; readonly resolvedBy?: Author; readonly checked?: boolean; readonly number?: number;
   readonly createdAt: number; readonly comments: readonly DisplayComment[];
   /** Head sync: a create, move, resolve or delete of this thread in flight or failed. */
@@ -105,6 +105,8 @@ export function baseDocOf(s: BaseInput): BaseDoc {
             // Same rule as core: the comment area keeps its world size on the new anchor.
             if (t.area) t.area = reanchorArea(t.area, t.anchor, op.anchor, (id) => { const it = doc.items[id]; return it && { w: it.width, h: it.height }; });
             t.anchor = op.anchor; t.x = op.x; t.y = op.y;
+            // The service says which element it is on now.
+            delete t.element;
           }
         }
         return;

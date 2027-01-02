@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { isPagedLayout, planMontage, posterPixelsOf, applyInverse, applyLibraryInverse, applyLibraryOperation, applyOperation, copyDesigns, checkScreen, contentHashes, emptyScreen, imageInfo, isScreenArchived, noteOpened, parseQuery, purgePlan, referencedHashes, searchMedia, snapshotContents, sourcesNeeded,
   type Author, type CatalogChange, type Context, type GuardedInverse, type ImageInfo, type LibraryCatalog, type LibraryContext, type LibraryInverse, type LibraryOperation, type LibraryTransition, type Operation, type ScreenDoc, type Transition } from "@screens/core";
-import type { Rect } from "@screens/core";
+import { layoutKey, measuredLayout, placeThreads, unmeasured, type AssetManifest, type ObjectLayout, type Rect } from "@screens/core";
 import { openLibrary, type Library } from "@screens/storage-local";
 import { createFrameHandler, frameCapability } from "@screens/frames";
 import { CHUNK_BYTES, PROTOCOL_VERSION, contentVersionOf, decodeChunk, parseArchiveHead, parseClientMessage, type ClientMessage, type ImportOutcome, type LibraryOpenResult, type MontageAnswer, type OpenResult, type Outcome, type PosterAnswer, type ScreenSummary, type ServerMessage, type SnapshotCheck, type TryAnswer, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
@@ -90,6 +90,7 @@ const basisOf = (doc: ScreenDoc, id: string) => { const it = doc.items[id]; retu
 const NOTHING_CHECKED: Checked = { posters: new Map(), checks: [], refusal: null };
 /** SHA-256 of UTF-8 text, as the content store hashes bytes. */
 const digest = (text: string) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
+const LAYOUTS_CACHED = 200, LAYOUT_WAIT_MS = 3000;
 const POSTERS_CACHED = 500, STILLS_CACHED = 8;
 /** What one page's warnings may write to the service log. A warning can quote a whole embedded image. */
 const LOGGED_WARNINGS = 20, LOGGED_WARNING_CHARS = 200;
@@ -287,6 +288,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const posterPixels = posterPixelsOf(doc.layout);
     const basis = new Map(targets.map((t) => [t.itemId, basisOf(doc, t.itemId)]));
     const results = await Promise.all(targets.map((t) => validator.check({ ...t, read: readContent, ...(posterPixels ? { posterPixels } : {}) })));
+    targets.forEach((t, i) => keepLayout(t, results[i]!, readContent));
     const posters = new Map<string, StoredPoster>();
     const checks = targets.map((t, i): SnapshotCheck => {
       const r = results[i]!;
@@ -333,6 +335,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const read = (h: string) => { const t = spec.produced.get(h); return t !== undefined ? new Uint8Array(Buffer.from(t, "utf8")) : readContent(h); };
     const posterPixels = posterPixelsOf(spec.doc.layout);
     const results = await Promise.all(targets.map((t) => validator.check({ entry: t.entry, manifest: t.manifest, width: t.width, height: t.height, saved: t.saved, read, ...(posterPixels ? { posterPixels } : {}) })));
+    targets.forEach((t, i) => keepLayout(t, results[i]!, read));
     const posters = new Map<string, StoredPoster>(), validated = new Map<string, string>();
     const checks = targets.map((t, i): SnapshotCheck => {
       const r = results[i]!;
@@ -348,6 +351,70 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
   }
   const mergeChecked = (a: Checked, b: Checked): Checked => (b === NOTHING_CHECKED ? a : a === NOTHING_CHECKED ? b
     : { posters: new Map([...a.posters, ...b.posters]), checks: [...a.checks, ...b.checks], refusal: a.refusal ?? b.refusal, validated: b.validated, basis: a.basis });
+
+  // Where the pieces of each object are, by layoutKey. Every load check measures them on the way, so most are here already.
+  const layouts = new Map<string, ObjectLayout>(), measuring = new Map<string, Promise<ObjectLayout | null>>();
+  type Measured = Parameters<typeof layoutKey>[0] & { readonly entry: string; readonly manifest: AssetManifest };
+  function keepLayout(t: Measured, r: Check, read: (hash: string) => Uint8Array | null): ObjectLayout | null {
+    const source = r.status === "loaded" && r.boxes ? read(t.manifest[t.entry]?.hash ?? "") : null;
+    if (!source) return null;
+    const layout = measuredLayout(layoutKey(t), Buffer.from(source).toString("utf8"), (r as Extract<Check, { status: "loaded" }>).boxes!);
+    layouts.delete(layout.key); layouts.set(layout.key, layout);
+    if (layouts.size > LAYOUTS_CACHED) layouts.delete(layouts.keys().next().value!);
+    return layout;
+  }
+  function measure(it: HtmlSnapshotItem): Promise<ObjectLayout | null> {
+    const key = layoutKey(it), have = layouts.get(key);
+    if (have) return Promise.resolve(have);
+    let p = measuring.get(key);
+    if (!p) {
+      const t = { contentVersion: it.contentVersion, saved: it.saved, width: it.width, height: it.height, entry: it.entry, manifest: it.assetManifest };
+      p = validator.check({ ...t, read: readContent }).then((r) => keepLayout(t, r, readContent)).finally(() => measuring.delete(key));
+      measuring.set(key, p);
+    }
+    return p;
+  }
+  /** The document with every comment on its element, as far as its objects are measured. */
+  const placed = (doc: ScreenDoc, from: ReadonlyMap<string, ObjectLayout> = layouts): ScreenDoc => unmeasured(doc).reduce((d, id) => {
+    const key = layoutKey(d.items[id] as HtmlSnapshotItem), l = from.get(key) ?? layouts.get(key);
+    return l ? placeThreads(d, id, l) ?? d : d;
+  }, doc);
+  /** Measures the objects whose comments are out of date, then moves those comments in a revision of its own. An edit that
+   *  needs no load check is saved before anyone measured it, so its comments wait at their old place until then. */
+  async function placeComments(screenId: string): Promise<void> {
+    const doc = getDoc(screenId); if (!doc) return;
+    const stale = unmeasured(doc); if (!stale.length) return;
+    // Held here, since a large resize can measure more objects than the cache keeps.
+    const found = new Map((await Promise.all(stale.map((id) => measure(doc.items[id] as HtmlSnapshotItem)))).flatMap((l) => (l ? [[l.key, l] as const] : [])));
+    const opId = crypto.randomUUID();
+    await serial(screenId, opId, async () => {
+      const cur = getDoc(screenId), next = cur && placed(cur, found);
+      if (!cur || !next || next === cur) return;
+      const moved = { ...next, revision: cur.revision + 1 }, changes = lib.write(moved);
+      docs.set(screenId, moved);
+      broadcast(screenId, { t: "revision", screenId, doc: moved, opId, sessionId: "" });
+      publishCatalog(changes, lib.catalog(), null, null);
+    });
+  }
+  /** Shutdown waits for it, like a check. A failure leaves the comments at their last place, and the next change tries again. */
+  function placeLater(screenId: string) {
+    const doc = getDoc(screenId); if (!doc || !unmeasured(doc).length) return;
+    const p = placeComments(screenId).catch((e: Error) => console.error(`comments of ${screenId} were not moved: ${e.message}`));
+    checking.add(p); void p.finally(() => checking.delete(p));
+  }
+  /** Before a comment is put on an object, so that it can name its element. A slow page does not hold the comment up. */
+  async function measureFor(screenId: string, op: Operation): Promise<Checked> {
+    const doc = getDoc(screenId), ops = op?.type === "batch" && Array.isArray(op.ops) ? op.ops : [op];
+    await Promise.all(ops.map(async (o) => {
+      const at = o?.type === "addThread" ? o.thread : o?.type === "moveThread" ? o : null, it = at?.anchor?.kind === "item" ? doc?.items[at.anchor.itemId] : undefined;
+      if (!at || at.piece === null || it?.kind !== "html-snapshot") return;
+      const m = measure(it).catch(() => null);
+      let timer: NodeJS.Timeout | undefined;
+      await (at.piece !== undefined ? m : Promise.race([m, new Promise((r) => { timer = setTimeout(r, LAYOUT_WAIT_MS); })]));
+      clearTimeout(timer);
+    }));
+    return NOTHING_CHECKED;
+  }
 
   // Resized objects, objects saved without a load check, and crops.
   // Rendered on demand, keyed by content and size, and kept out of the document: a poster is never a new revision.
@@ -368,6 +435,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     if (!p) {
       const v = it.contentVersion;
       p = validator.check({ entry: it.entry, manifest: it.assetManifest, width: it.width, height: it.height, saved: it.saved, read: readContent, ...(clip.length ? { clip } : {}), ...(posterPixels ? { posterPixels } : {}) }).then((r): PosterAnswer => {
+        keepLayout({ contentVersion: v, saved: it.saved, width: it.width, height: it.height, entry: it.entry, manifest: it.assetManifest }, r, readContent);
         const poster = r.status === "loaded" ? r.poster : null;
         const hash = poster ? lib.putContent(poster.bytes, "poster") : null;
         const rect: Rect | null = poster?.rect ?? null;
@@ -485,7 +553,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
     const doc = getDoc(screenId);
     if (!doc) return { outcome: { status: "failed", error: { code: "not-found", message: `Screen ${screenId} not found` } } };
     const fresh = checked.basis ? new Map([...checked.posters].filter(([id]) => checked.basis!.get(id) === undefined || checked.basis!.get(id) === basisOf(doc, id))) : checked.posters;
-    const t = run(doc, { now: Date.now(), author: authorOf(c, lane), posters: fresh });
+    const ran = run(doc, { now: Date.now(), author: authorOf(c, lane), posters: fresh, layouts });
+    const t = ran.ok ? { ...ran, doc: placed(ran.doc) } : ran;
     let outcome: Outcome;
     if (!t.ok) outcome = { status: "failed", error: t.error };
     else {
@@ -501,6 +570,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
       broadcast(screenId, { t: "revision", screenId, doc: t.doc, opId, sessionId: c.sessionId });
       presence.revised(screenId);
       publishCatalog(changes, lib.catalog(), null, null);
+      placeLater(screenId);
     }
     remember(opId, { screenId, payload, outcome });
     return { outcome, inverse: t.ok ? t.inverse : undefined };
@@ -618,6 +688,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         c.screens.add(m.screenId);
         if (c.role === "canvas") {
           presence.opened(m.screenId);
+          placeLater(m.screenId);
           // Last opened is view state: no revision, no undo, an unsynced line.
           const ch = noteOpened(lib.catalog(), m.screenId, Date.now());
           if (ch) publishCatalog([ch], lib.commitCatalog([ch], false), null, null);
@@ -660,7 +731,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         // A replay is answered by its receipt, so it never opens Chrome.
         // Shutdown waits for checks too: a received operation is finished, not dropped, while its page loads.
         const pending = receipts.has(m.opId) ? Promise.resolve(NOTHING_CHECKED)
-          : Promise.all([checkSnapshots(m.screenId, m.op), checkObjects(c, m.screenId, m.op, m.opId)]).then(([a, b]) => mergeChecked(a, b)).catch((e: Error & { code?: string }): Checked => ({
+          : Promise.all([checkSnapshots(m.screenId, m.op), checkObjects(c, m.screenId, m.op, m.opId), measureFor(m.screenId, m.op)]).then(([a, b]) => mergeChecked(a, b)).catch((e: Error & { code?: string }): Checked => ({
             ...NOTHING_CHECKED,
             refusal: { status: "failed", error: e.code === "corrupt" ? { code: "corrupt", message: e.message } : storageError(e) },
           }));
@@ -736,6 +807,13 @@ export async function serve(opts: ServeOptions = {}): Promise<Registry> {
         return b.toString("base64");
       }
       case "poster": return objectPoster(m.screenId, m.itemId, m.pieces, m.contentVersion, m.size);
+      case "layout": {
+        const it = getDoc(m.screenId)?.items[m.itemId];
+        if (it?.kind !== "html-snapshot") throw codeError("not-found", `${m.itemId} is not an object in Screen ${m.screenId}`);
+        const layout = await measure(it);
+        await placeComments(m.screenId);
+        return layout;
+      }
       case "controls": return objectControls(m.screenId, m.itemId);
       case "try": return tryObject(m.screenId, m.itemId, m.steps, m.values);
       case "still": {

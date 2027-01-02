@@ -51,7 +51,7 @@ export function strokeFields(s: Stroke): Record<string, unknown> {
 export function threadFields(doc: ScreenDoc, t: Thread): Record<string, unknown> {
   const p = threadPoint(t, docRects(doc));
   return { anchor: t.anchor.kind === "item" ? t.anchor.itemId : "world", x: t.x, y: t.y, at: p ? [Math.round(p.x), Math.round(p.y)] : null, resolved: t.resolved, status: threadStatus(t), number: t.number ?? null, resolvedBy: t.resolvedBy?.kind ?? null,
-    area: t.area ? [t.area.w, t.area.h] : null, comments: t.comments.length, author: t.comments[0].author.kind, text: t.comments[0].text };
+    area: t.area ? [t.area.w, t.area.h] : null, element: t.element?.pid ?? null, gone: t.element?.gone ?? false, comments: t.comments.length, author: t.comments[0].author.kind, text: t.comments[0].text };
 }
 export function commentFields(t: Thread, c: Comment): Record<string, unknown> { return { thread: t.id, author: c.author.kind, text: c.text }; }
 

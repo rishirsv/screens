@@ -1,7 +1,7 @@
 // Domain client for the local service. Used by the canvas (browser), the MCP adapter and the CLI (Node).
 // Owns the committed document, the pending-operation ledger and operation outcomes for one Screen.
 
-import { applyChanges, type ControlValues, type ExportFormat, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type Operation, type OperationError, type PasteTarget, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
+import { applyChanges, type ControlValues, type ExportFormat, type FolderId, type ItemId, type Layout, type LibraryCatalog, type LibraryOperation, type LibraryRef, type MediaSort, type ObjectLayout, type Operation, type OperationError, type PasteTarget, type Placement, type Rect, type ScreenDoc, type ScreenId } from "@screens/core";
 import { CHUNK_BYTES, PROTOCOL_VERSION, archiveFiles, contentVersionOf, encodeArchive, encodeChunk, isArchive, splitArchive, type ClientMessage, type ExportAnswer, type Fault, type ImportOutcome, type LibraryOpenResult, type MediaSearchResult, type OpenResult, type OtherParticipant, type Outcome, type Participant, type PosterAnswer, type MontageAnswer, type PresencePatch, type ScreenSummary, type ServerMessage, type ServiceInspection, type SnapshotCheck, type TryAnswer, type ViewCommand, type ViewCommandOutcome, type ViewContext } from "@screens/protocol";
 import { openingRequest } from "./diagnostics.ts";
 
@@ -57,6 +57,8 @@ export interface HostChat {
 export interface ScreenClient {
   readonly transportKind: "websocket" | "app";
   readContent(hash: string): Promise<Uint8Array>;
+  /** Where each piece of an object is now. null when it cannot be measured. */
+  layout(itemId: string): Promise<ObjectLayout | null>;
   poster(itemId: string, contentVersion?: string, size?: string): Promise<PosterAnswer>;
   /** A design drawn at 2x as a PNG, for Copy as image. Rejects when the design has moved on from this version. */
   still(itemId: string, contentVersion: string): Promise<Uint8Array>;
@@ -127,6 +129,8 @@ export interface Service {
   importScreen(archive: Uint8Array, opId?: string): Promise<ImportOutcome>;
   contentSizes(hashes: readonly string[]): Promise<Readonly<Record<string, number>>>;
   readContent(hash: string): Promise<Uint8Array>;
+  /** Where each piece of an object is now, with the comments on them up to date. null when it cannot be measured. */
+  layout(screenId: ScreenId, itemId: string): Promise<ObjectLayout | null>;
   /** An object's picture for its current content (rendered if needed), optionally cropped to pieces. */
   poster(screenId: ScreenId, itemId: string, pieces?: readonly string[], contentVersion?: string, size?: string): Promise<PosterAnswer>;
   /** An overview of the Screen, or of rect in world units, composed from stored pictures. */
@@ -360,6 +364,7 @@ export function connectService(transport: ServiceTransport): Service {
     buildExport: (screenId, format, itemIds) => request<ExportAnswer>({ t: "export", screenId, format, ...(itemIds ? { itemIds } : {}) }),
     get downloads() { return transport.kind === "websocket" ? "page" : transport.saveFile ? "host" : "none"; },
     saveExport: async (file) => transport.saveFile ? transport.saveFile(file.name, await request<string>({ t: "readExport", id: file.id })) : false,
+    layout: (screenId, itemId) => request<ObjectLayout | null>({ t: "layout", screenId, itemId }),
     controls: (screenId, itemId) => request<{ readonly controls: string }>({ t: "controls", screenId, itemId }),
     tryObject: (screenId, itemId, steps, values) => request<TryAnswer>({ t: "try", screenId, itemId, steps, ...(values ? { values } : {}) }),
     montage: (screenId, o = {}) => request<MontageAnswer>({ t: "montage", screenId, ...o }),
@@ -500,6 +505,7 @@ export function connectService(transport: ServiceTransport): Service {
       still: async (itemId, contentVersion) => base64ToBytes(await request<string>({ t: "still", screenId, itemId, contentVersion })),
       saveFile: async (name, bytes) => (await transport.saveFile?.(name, bytes)) ?? false,
       chat: transport.chat ?? null,
+      layout: (itemId) => request<ObjectLayout | null>({ t: "layout", screenId, itemId }),
       poster: (itemId, contentVersion, size) => request<PosterAnswer>({ t: "poster", screenId, itemId, contentVersion, size }),
       get: () => state,
       subscribe: (cb) => { subs.add(cb); return () => subs.delete(cb); },

@@ -213,6 +213,16 @@ export function outline(root: PieceNode, o: { readonly from?: string; readonly d
   walk(start, 0);
   return rows.join("\n");
 }
+const TAG_TITLE: Readonly<Record<string, string>> = { img: "Image", picture: "Image", video: "Video", audio: "Audio", canvas: "Canvas", svg: "Graphic", hr: "Divider", ul: "List", ol: "List",
+  li: "Item", table: "Table", tr: "Row", td: "Cell", th: "Cell", header: "Header", footer: "Footer", nav: "Navigation", section: "Section", figure: "Figure", form: "Form" };
+/** What a piece is called in the Layers panel and on a comment: its name, else its own text, else what the author's class or the tag says it is. A group is never
+ *  titled with the run-together text of everything inside it. */
+export const pieceName = (n: PieceNode): string => {
+  if (n.name) return n.name;
+  if (n.kind !== "box" || n.leaf) { if (n.label) return n.label; }
+  return n.classes[0]?.replace(/[-_]+/g, " ") ?? TAG_TITLE[n.tag] ?? (n.kind !== "box" ? n.tag : n.children.length ? "Group" : "Shape");
+};
+
 export const row = (n: PieceNode) => `${n.pid} ${n.tag}${n.classes[0] ? `.${n.classes[0]}` : ""}${n.name ? ` [${n.name}]` : ""}${n.label ? ` ${JSON.stringify(n.label)}` : ""}${n.hidden ? " hidden" : ""}`;
 
 /** One piece's source, as written. */

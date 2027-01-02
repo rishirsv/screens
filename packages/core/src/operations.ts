@@ -1,13 +1,14 @@
 // Domain operations. Pure: (doc, op, ctx) → next doc plus a guarded inverse, or an error.
 // UI, MCP and CLI edits all go through applyOperation, so they follow identical rules.
 
-import type { AssetManifest, Author, CanvasItem, PagedLayout, Comment, CommentId, HtmlSnapshotItem, ItemId, Point, Rect, ReferenceImageItem, Revision, ScreenDoc, Stroke, StrokeAnchor, StrokeId, StrokePoint, Thread, ThreadAnchor, ThreadId } from "./model.ts";
+import type { AssetManifest, Author, CanvasItem, PagedLayout, Comment, CommentId, HtmlSnapshotItem, ItemId, Point, Rect, ReferenceImageItem, Revision, ScreenDoc, Stroke, StrokeAnchor, StrokeId, StrokePoint, Thread, ThreadAnchor, ThreadElement, ThreadId } from "./model.ts";
 import { CLIENT_ID, COMMENTS_PER_THREAD_MAX, COMMENT_MAX, HEX_COLOR, ITEMS_MAX, ITEM_SIZE_MAX, ITEM_SIZE_MIN, STROKES_MAX, STROKE_MAX_POINTS, STROKE_SIZE_MAX, THREADS_MAX, TITLE_MAX } from "./limits.ts";
 import { reanchorArea, threadNumbers, threadStatus, type ThreadPosition } from "./comments.ts";
+import { elementAt, elementOf, layoutKey, type ObjectLayout } from "./elements.ts";
 import { readDoc } from "./model.ts";
 import { mergeSaved, savedControlsError, savedKey, viewError, type ControlValue, type SavedControls, type TriedView } from "./controls.ts";
 import { PAGE_SIZE, byStack, isPagedLayout, pageOrder, pageRect } from "./pages.ts";
-import { PieceError, applyEdits, checkClassOf, isTextMedia, pieceTree, restoreSteps, row, stamp, type ObjectDelta, type EditInput, type Files, type PieceNode, type PieceStep } from "./pieces.ts";
+import { PID, PieceError, applyEdits, checkClassOf, isTextMedia, pieceTree, restoreSteps, row, stamp, type ObjectDelta, type EditInput, type Files, type PieceNode, type PieceStep } from "./pieces.ts";
 
 /** x and y may be omitted: the item is then placed 80 units right of everything, top-aligned. */
 /** Only the service supplies poster metadata, through Context.posters. */
@@ -16,7 +17,9 @@ export type NewItem = ItemFields<HtmlSnapshotItem> | ItemFields<ReferenceImageIt
 export interface NewStroke { readonly id: StrokeId; readonly anchor: StrokeAnchor; readonly points: readonly StrokePoint[]; readonly color: string; readonly size: number }
 /** Author and time come from the Context, never from the client. */
 export interface NewComment { readonly id: CommentId; readonly text: string; readonly view?: TriedView }
-export interface NewThread extends ThreadPosition { readonly id: ThreadId; readonly comment: NewComment }
+/** On an object, a thread goes on the smallest element that holds its point or area. piece names another one. */
+/** piece names the element to go on. Without one it is the smallest under the point, and with null there is none. */
+export interface NewThread extends ThreadPosition { readonly id: ThreadId; readonly comment: NewComment; readonly piece?: string | null }
 
 export type Operation =
   | { readonly type: "addItem"; readonly item: NewItem }
@@ -40,7 +43,7 @@ export type Operation =
   | { readonly type: "removeStroke"; readonly strokeId: StrokeId }
   | { readonly type: "addThread"; readonly thread: NewThread }
   /** Re-anchors too: item → world, world → item, item → item. Last writer wins, like moveItems. */
-  | { readonly type: "moveThread"; readonly threadId: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number }
+  | { readonly type: "moveThread"; readonly threadId: ThreadId; readonly anchor: ThreadAnchor; readonly x: number; readonly y: number; readonly piece?: string | null }
   /** A person's reply to a resolved thread reopens it. */
   | { readonly type: "addComment"; readonly threadId: ThreadId; readonly comment: NewComment }
   /** Guarded text replacement: replies and moves do not invalidate an edit. */
@@ -162,6 +165,8 @@ export interface Context {
   readonly sources?: ReadonlyMap<string, string>;
   /** SHA-256 of the UTF-8 text, lower-case hex: the content store's hash. */
   readonly digest?: (text: string) => string;
+  /** layoutKey → the measured layout, for the objects an operation puts a comment on. Without one the comment is on no element. */
+  readonly layouts?: ReadonlyMap<string, ObjectLayout>;
   /** Seeds stamped piece ids, so a replay of the same operation stamps the same ids. */
   readonly seed?: string;
 }
@@ -549,10 +554,11 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       if (d.threads[t.id]) fail("conflict", `thread ${t.id} already exists`);
       if (Object.keys(d.threads).length >= THREADS_MAX) fail("limit", `a Screen holds at most ${THREADS_MAX} threads`);
       checkPosition(d, t);
+      const element = elementUnder(d, t, t.piece, ctx);
       numberThreads(d);
       d.lastThreadNumber = (d.lastThreadNumber ?? 0) + 1;
       const comment = newComment(d, t.comment, ctx);
-      const head: ThreadHead = { id: t.id, anchor: t.anchor, x: t.x, y: t.y, ...(t.area ? { area: { w: t.area.w, h: t.area.h } } : {}), resolved: false, number: d.lastThreadNumber, createdAt: ctx.now };
+      const head: ThreadHead = { id: t.id, anchor: t.anchor, x: t.x, y: t.y, ...(t.area ? { area: { w: t.area.w, h: t.area.h } } : {}), ...(element ? { element } : {}), resolved: false, number: d.lastThreadNumber, createdAt: ctx.now };
       d.threads[t.id] = { ...head, comments: [comment] };
       // Head first, then the comment: undo runs in reverse, so it takes the comment out before the head.
       d.entries.push({ kind: "thread", id: t.id, before: null, after: head });
@@ -564,7 +570,8 @@ function apply(d: Draft, op: Operation, ctx: Context): void {
       // A comment region keeps its world size when the pin moves onto another item or off one.
       const next = { anchor: op.anchor, x: op.x, y: op.y, ...(cur.area ? { area: reanchorArea(cur.area, cur.anchor, op.anchor, (id) => { const it = d.items[id]; return it && { w: it.width, h: it.height }; }) } : {}) };
       checkPosition(d, next);
-      if (!same(cur.anchor, next.anchor) || cur.x !== next.x || cur.y !== next.y) touchThread(d, cur, next);
+      if (!same(cur.anchor, next.anchor) || cur.x !== next.x || cur.y !== next.y || (op.piece != null && op.piece !== cur.element?.pid))
+        touchThread(d, cur, { ...next, element: elementUnder(d, next, op.piece, ctx) });
       return;
     }
     case "addComment": {
@@ -647,7 +654,9 @@ function restore(d: Draft, e: InverseEntry, ctx: Context): void {
     if (e.after === null) { if (cur) fail("conflict", `thread ${e.id} exists again`); }
     else {
       if (!cur) fail("conflict", `thread ${e.id} was removed since this edit`);
-      for (const [k, v] of Object.entries(e.after)) if (!same((cur as unknown as Record<string, unknown>)[k], v)) fail("conflict", `thread ${e.id} changed since this edit`);
+      // A thread on an element moves with it, so its own position is no sign of another edit: its place in the element is.
+      const on = e.after.element, follows = on !== undefined && same(placeIn(cur!.element), placeIn(on));
+      for (const [k, v] of Object.entries(e.after)) if (!(follows && FOLLOWED.has(k)) && !same((cur as unknown as Record<string, unknown>)[k], v)) fail("conflict", `thread ${e.id} changed since this edit`);
       // Undoing a create: its own comment was taken out just before this, so any comment left is someone's reply.
       if (e.before === null && cur!.comments.length > 0) fail("conflict", `thread ${e.id} has replies since this edit`);
     }
@@ -746,6 +755,21 @@ function newComment(d: Draft, c: NewComment, ctx: Context): Comment {
   return { id: c.id, author: ctx.author, text, createdAt: ctx.now, ...(c.view ? { view: c.view } : {}) };
 }
 
+const FOLLOWED: ReadonlySet<string> = new Set(["x", "y", "area", "element"]);
+const placeIn = (e: ThreadElement | undefined) => e && [e.pid, e.x, e.y, e.w ?? null, e.h ?? null];
+
+/** The element a position is on: `piece` when named, none for null, else the smallest one that holds it. */
+function elementUnder(d: Draft, p: ThreadPosition, piece: string | null | undefined, ctx: Context): ThreadElement | undefined {
+  if (piece === null) return undefined;
+  const it = p.anchor.kind === "item" ? d.items[p.anchor.itemId] : undefined;
+  const layout = it?.kind === "html-snapshot" ? ctx.layouts?.get(layoutKey(it)) : undefined;
+  if (piece === undefined) { const e = layout && elementAt(layout, p); return e ? elementOf(layout, e, p) : undefined; }
+  if (!layout) return fail("invalid", "the object could not be measured, so the comment cannot go on one of its elements");
+  const e = layout.elements.find((x) => x.pid === piece) ?? fail("not-found", `no element ${piece} in ${it!.id}`);
+  if (e.w <= 0 || e.h <= 0) fail("invalid", `element ${piece} is not showing`);
+  return elementOf(layout, e, p);
+}
+
 /** Finite x/y. An item anchor names an item here, and its point lies inside the item (0 to 1 on both axes). */
 function checkPosition(d: Draft, p: ThreadPosition): void {
   if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) fail("invalid", "comment position must be finite numbers");
@@ -763,6 +787,13 @@ function checkPosition(d: Draft, p: ThreadPosition): void {
 }
 
 const AREA_ITEM_MAX = 1000;
+
+function checkElement(t: Thread, key: string): void {
+  const e = t.element, text = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max;
+  const size = (v: unknown) => v === undefined || (Number.isFinite(v) && (v as number) >= 0);
+  if (!e || t.anchor.kind !== "item" || !text(e.pid, 24) || !PID.test(e.pid) || !text(e.name, 200) || !text(e.measured, 300) || !Number.isFinite(e.x) || !Number.isFinite(e.y) || !size(e.w) || !size(e.h) || (e.gone !== undefined && e.gone !== true))
+    fail("invalid", `thread ${key} has a bad element`);
+}
 
 function checkRevision(actual: Revision, expected: Revision | undefined, id: string): void {
   if (expected !== undefined && expected !== actual) fail("conflict", `${id} is at revision ${actual}, expected ${expected}`);
@@ -1004,6 +1035,7 @@ export function checkScreen(raw: unknown): { readonly ok: true; readonly doc: Sc
     for (const [key, t] of Object.entries(threads) as [string, Thread][]) {
       if (!t || t.id !== key || !CLIENT_ID.test(t.id)) fail("invalid", `thread ${key} has a bad id`);
       checkPosition(draft, t);
+      if (t.element !== undefined) checkElement(t, key);
       if (typeof t.resolved !== "boolean" || !Number.isFinite(t.createdAt)) fail("invalid", `thread ${key} has a bad head`);
       if (t.number !== undefined) {
         if (!counting(t.number) || t.number > (doc.lastThreadNumber ?? 0) || numbers.has(t.number)) fail("invalid", `thread ${key} has a bad or repeated number`);

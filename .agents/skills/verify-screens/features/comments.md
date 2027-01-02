@@ -1,6 +1,6 @@
 # Comments
 
-A comment thread is a pin with a conversation, pinned to a snapshot or to the canvas. A pin on a snapshot stores its point as fractions of the snapshot, so it follows moves and proportional resizes and survives a content update. People and agents create, reply to, resolve, reopen, move and delete threads through the same service operations. Removing a snapshot removes its threads in the same commit, and undo brings them back.
+A comment thread is a pin with a conversation, pinned to a snapshot or to the canvas. A pin on a snapshot stores its point as fractions of the snapshot, so it follows moves and proportional resizes and survives a content update. On an element of the snapshot it also stores its place in that element, and the service moves the pin with it. People and agents create, reply to, resolve, reopen, move and delete threads through the same service operations. Removing a snapshot removes its threads in the same commit, and undo brings them back.
 
 ## Sub-features
 
@@ -20,9 +20,13 @@ A comment thread is a pin with a conversation, pinned to a snapshot or to the ca
 - `comment-step`: N and Shift+N open each thread in the panel's order without taking the keyboard from the canvas.
 - `comment-live`: agent comments, replies and resolves appear on an open canvas without a reload, and canvas comments are readable through MCP. `get_view` lists open threads in view and the thread the person has open.
 - `comment-failed`: a reply whose save fails stays visible as failed with a toast, and Retry saves it.
-- `comment-replay`: the same `opId` returns the original result and changes nothing.
+- `comment-replay`: the same `opId` returns the original result and changes nothing, also when the element the call named is gone by then.
 - `comment-replay-changed`: the same `opId` with a different point or text is refused, for a new thread and a move.
 - `comment-invalid`: blank text, a point outside the snapshot and a missing thread are refused by the service.
+- `comment-element`: in Comment mode the element under the pointer is outlined and named. A comment or area attaches to the smallest element that holds it, follows it when an edit moves or resizes it, and keeps it through a restart. `list_comments` gives the element's ID, name, present text and whether it exists.
+- `comment-element-gone`: when its element is deleted the comment stays open at its last place with a hollow pin and a note on the card. The same ID coming back takes it up again.
+- `comment-element-target`: blank parts, regions across elements and the canvas have no element. A design without IDs gets them once. Dragging a pin puts it on the element under it, and undo puts it back.
+- `comment-element-agent`: `add_comment` and `move_comment` accept an element ID and refuse one that is not there. An edit that is load-checked moves the pins in the same revision.
 - `comment-restart`: threads, replies and anchors survive a service restart.
 
 - `comment-panel-drafts`: the panel starts closed, toggles without cancelling a draft, and unfinished new comments, replies and edits survive switching surfaces and threads.
@@ -107,7 +111,7 @@ expect doc.@L.anchor=@A doc.@L.area=null pending.size=0
 ```
 
 ```screens id=comment-area-pending
-add_object title=A files=fixture:plain x=0 y=0 width=400 height=300 as=@A
+add_object title=A files=fixture:pieces x=0 y=0 width=400 height=300 as=@A
 tool comment
 fault fail-commit storage
 drag @A+100,60 to @A+300,210
@@ -127,16 +131,16 @@ expect doc.@T.anchor=world doc.@T.area=[200,150] dom.@T.area=[200,150]
 ```screens id=comment-anchor
 add_object title=A files=fixture:plain x=0 y=0 width=400 height=300 as=@A
 tool comment
-click @A+100,60
+click @A+100,12
 type On A
 key Enter as=@T
 arrange_items items=[{"itemId":"@A","x":200,"y":0,"width":800,"height":600}]
-expect doc.@T.anchor=@A doc.@T.x=0.25 doc.@T.y=0.2 doc.@T.at=[400,120]
-wait dom.@T.at=[400,120]
-update_object itemId=@A expectedRevision=3 files=fixture:modules
+expect doc.@T.anchor=@A doc.@T.x=0.25 doc.@T.y=0.04 doc.@T.at=[400,24]
+wait dom.@T.at=[400,24]
+update_object itemId=@A expectedRevision=4 files=fixture:modules
 expect doc.@T.anchor=@A doc.@T.x=0.25
 list_comments
-expect last.threads.0.anchor.x=0.25 last.threads.0.at.x=200 last.threads.0.at.y=120 last.threads.0.world.x=400
+expect last.threads.0.anchor.x=0.25 last.threads.0.at.x=200 last.threads.0.at.y=24 last.threads.0.world.x=400
 ```
 
 ```screens id=comment-pin-drag
@@ -402,6 +406,16 @@ expect doc.rev=+0 doc.threads.size=1 doc.@T.x=0.1 last.id=@T last.status=committ
 reply_comment threadId=@T text=Again opId=c-replay-2
 reply_comment threadId=@T text=Again opId=c-replay-2
 expect doc.@T.comments=2
+add_object title=Pricing files=fixture:pieces x=1000 y=0 width=400 height=300 as=@P
+add_comment itemId=@P elementId=cta text=Bigger opId=c-replay-3 as=@E
+move_comment threadId=@E itemId=@P elementId=cta x=30 y=230 opId=c-replay-4
+edit_object itemId=@P edits='[{"at":"cta","remove":true}]'
+wait doc.@E.gone=true
+mark
+add_comment itemId=@P elementId=cta text=Bigger opId=c-replay-3
+expect last.id=@E last.status=committed
+move_comment threadId=@E itemId=@P elementId=cta x=30 y=230 opId=c-replay-4
+expect doc.rev=+0 last.status=committed
 ```
 
 ```screens id=comment-replay-changed
@@ -420,6 +434,118 @@ mark
 ! add_comment itemId=@A x=5000 y=40 text=Outside
 ! reply_comment threadId=nosuchthread text=Hi
 expect doc.rev=+0 doc.threads.size=0
+```
+
+```screens id=comment-element
+add_object title=Pricing files=fixture:pieces x=0 y=0 width=400 height=300 as=@A
+tool comment
+drag @A+30,230 to @A+70,250
+wait dom.target.id=cta dom.target.name="Water now"
+type Bigger
+key Enter as=@T
+expect doc.@T.element=cta doc.@T.at=[30,230] dom.@T.area=[40,20]
+edit_object itemId=@A edits='[{"at":"hdr","pos":"after","write":"<p data-pid=\"ban\" style=\"height:20px;margin:0\">New</p>"}]'
+wait dom.@T.at=[30,250] dom.@T.area=[40,20]
+list_comments
+expect last.threads.0.element.id=cta last.threads.0.element.name="Water now" last.threads.0.element.exists=true last.threads.0.element.text="Water now" last.threads.0.at.y=250
+edit_object itemId=@A edits='[{"at":"cta","text":"Water all of them now"}]'
+list_comments
+expect last.threads.0.element.name="Water now" last.threads.0.element.text="Water all of them now" last.threads.0.area.w>60
+service restart
+wait dom.@T.pin=shown doc.@T.element=cta
+click @T
+expect dom.cardTitle="Water now, Pricing" dom.cardNotice=null
+```
+
+```screens id=comment-element-tall
+add_object title=Tall files=fixture:bottom x=0 y=0 width=400 height=6000 as=@A
+add_comment itemId=@A elementId=cta text=Bigger as=@T
+expect doc.@T.at.1>5900
+arrange_items items='[{"itemId":"@A","width":400,"height":5000}]'
+wait doc.@T.at.1<4990
+expect doc.@T.at.1>4900
+```
+
+```screens id=comment-element-gone
+add_object title=Pricing files=fixture:pieces x=0 y=0 width=400 height=300 as=@A
+add_comment itemId=@A elementId=cta text=Bigger as=@T
+edit_object itemId=@A edits='[{"at":"cta","remove":true}]'
+wait dom.@T.gone=true
+expect doc.@T.resolved=false doc.@T.at=[68,241]
+click @T
+expect dom.cardNotice="The part this was on is gone." dom.cardTitle="Water now, Pricing"
+shot as=element-gone
+list_comments
+expect last.threads.0.element.exists=false last.threads.0.element.text=null last.threads.0.resolved=false
+edit_object itemId=@A edits='[{"at":"hdr","pos":"after","write":"<button data-pid=\"cta\" style=\"height:40px\">Water now</button>"}]'
+wait dom.@T.gone=false dom.cardNotice=null
+list_comments
+expect last.threads.0.element.exists=true last.threads.0.at.y<130
+```
+
+```screens id=comment-element-target
+add_object title=Pricing files=fixture:pieces x=0 y=0 width=400 height=300 as=@A
+add_object title=Checkout files=fixture:plain x=600 y=0 width=400 height=300 as=@P
+tool comment
+press @A+300,290
+move to @A+70,240
+release
+expect dom.target=null
+key Escape
+click @A+380,5
+expect dom.target=null
+key Escape
+click @P+45,147
+wait dom.target.name=Buy
+type Which price?
+key Enter as=@B
+expect doc.@B.element!=null dom.target=null
+mark
+tool move
+click @A+70,240
+add_comment itemId=@A x=70 y=240 text=Move as=@T
+expect doc.@T.element=cta
+drag @T by 0,-45
+wait doc.@T.element=pm
+undo
+expect doc.@T.element=cta doc.@T.at=[70,240]
+drag @T by 0,400
+expect doc.@T.element=null doc.@T.anchor=world
+```
+
+```screens id=comment-element-drag-area
+add_object title=Panel width=400 height=300 as=@A files='[{"path":"index.html","content":"<body style=margin:0><div data-pid=pan style=margin-top:100px;height:180px;width:380px><button data-pid=btn style=width:80px;height:40px>Buy</button></div>"}]'
+tool comment
+drag @A+150,10 to @A+350,80
+type Too busy
+key Enter as=@T
+key Escape
+tool move
+press @T
+move to @A+30,110
+wait dom.target.id=pan
+release
+wait doc.@T.element=pan
+```
+
+```screens id=comment-element-agent
+add_object title=Pricing files=fixture:pieces x=0 y=0 width=400 height=300 as=@A
+add_comment itemId=@A elementId=cta text=Bigger as=@T
+expect doc.@T.element=cta doc.@T.at=[68,241]
+move_comment threadId=@T itemId=@A elementId=ttl
+expect doc.@T.element=ttl
+mark
+!add_comment itemId=@A elementId=nope text=Missing
+!add_comment elementId=cta text=Missing
+!add_comment itemId=@A text=Missing
+expect doc.rev=+0
+add_object title=Live files=fixture:plain x=600 y=0 width=400 height=300 as=@P
+edit_object itemId=@P edits='[{"at":{"tag":"h1"},"name":"Heading"}]'
+add_comment itemId=@P x=40 y=147 text="On the button" as=@B
+expect doc.@B.element!=null
+mark
+edit_object itemId=@P edits='[{"at":{"tag":"h1"},"style":{"padding-top":"50px"}}]'
+expect doc.rev=+1 doc.@B.at=[640,197]
 ```
 
 ```screens id=comment-restart
@@ -617,6 +743,8 @@ wait dom.commentGroups.done=[@T] dom.messageAgent=null
 
 ## Gotchas
 
+- An edit to a snapshot without scripts commits before it is measured, so its pins move in a second revision a moment later: use `wait` for a pin's place. Scripted snapshots move them in the edit's own revision.
+- Comment mode over a snapshot whose pieces have no IDs writes one revision that gives it IDs, which also moves its revision on.
 - `@T` is a thread's pin, `@T.row` its panel row (when the Comments index is open), and `@c` a comment's Delete button in the open card. `as=` on a person step binds the thread or comment the step created.
 - screens-cli cannot raise a real `pointercancel`. `cancel` sends Escape, which runs the same cancel path in the reducer.
 - A reply box is disabled until its thread is saved, so a reply can never land before its thread.

@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { pieceTree, styleDeclarations, type EditInput, type ItemId, type PieceNode } from "@screens/core";
+import { pieceName, pieceTree, styleDeclarations, type EditInput, type ItemId, type PieceNode } from "@screens/core";
 import type { CanvasRuntime, PieceBox } from "./runtime.ts";
 import { FormatBar, type TableActions } from "./Format.tsx";
 import { Icon } from "./icons.tsx";
@@ -28,15 +28,6 @@ const sourceOf = (hash: string, rt: CanvasRuntime) => {
 
 type Edit = Omit<EditInput, "at">;
 const KIND_ICON: Record<PieceNode["kind"], string> = { box: "square", text: "type", image: "image", control: "click" };
-const TAG_TITLE: Readonly<Record<string, string>> = { img: "Image", picture: "Image", video: "Video", audio: "Audio", canvas: "Canvas", svg: "Graphic", hr: "Divider", ul: "List", ol: "List",
-  li: "Item", table: "Table", tr: "Row", td: "Cell", th: "Cell", header: "Header", footer: "Footer", nav: "Navigation", section: "Section", figure: "Figure", form: "Form" };
-/** What a row is called: its name, else its own text, else what the author's class or the tag says it is. A group is never
- *  titled with the run-together text of everything inside it. */
-const labelOf = (n: PieceNode): string => {
-  if (n.name) return n.name;
-  if (n.kind !== "box" || n.leaf) { if (n.label) return n.label; }
-  return n.classes[0]?.replace(/[-_]+/g, " ") ?? TAG_TITLE[n.tag] ?? (n.kind !== "box" ? n.tag : n.children.length ? "Group" : "Shape");
-};
 const fillOf = (n: PieceNode) => { const d = styleDeclarations(n.style); return d.find(([k]) => k === "background-color")?.[1] ?? d.find(([k]) => k === "background")?.[1] ?? ""; };
 /** Layout only: an unnamed box around a single piece. The panel lists what it holds in its place. */
 const isWrapper = (n: PieceNode) => n.kind === "box" && !n.name && !n.hidden && n.children.length === 1 && !["table", "tr", "ul", "ol"].includes(n.tag);
@@ -209,11 +200,11 @@ export function PieceEditor({ rt, itemId, panel }: { rt: CanvasRuntime; itemId: 
             : <span className="screens-disclosure" />}
           <Icon name={KIND_ICON[c.kind]} className="icon kind" />
           {renaming === c.pid
-            ? <NameInput initial={c.name ?? ""} placeholder={labelOf(c)} onDone={(v) => { setRenaming(null); if (v !== null && v !== (c.name ?? "")) void edit(c.pid, { name: v === "" ? null : v }); }} />
-            : <span className="name" title={labelOf(c)}>{labelOf(c)}</span>}
+            ? <NameInput initial={c.name ?? ""} placeholder={pieceName(c)} onDone={(v) => { setRenaming(null); if (v !== null && v !== (c.name ?? "")) void edit(c.pid, { name: v === "" ? null : v }); }} />
+            : <span className="name" title={pieceName(c)}>{pieceName(c)}</span>}
           {pending.has(c.pid) && <span className="spinner screens-mini-spinner" aria-label="Saving" />}
           <span className="trail" style={c.hidden ? { opacity: 1 } : undefined}>
-            <button className="icon-button small" aria-label={c.hidden ? `Show ${labelOf(c)}` : `Hide ${labelOf(c)}`} onClick={(ev) => { ev.stopPropagation(); void edit(c.pid, { hidden: !c.hidden }); }}>
+            <button className="icon-button small" aria-label={c.hidden ? `Show ${pieceName(c)}` : `Hide ${pieceName(c)}`} onClick={(ev) => { ev.stopPropagation(); void edit(c.pid, { hidden: !c.hidden }); }}>
               <Icon name={c.hidden ? "eye-off" : "eye"} />
             </button>
           </span>
@@ -258,8 +249,8 @@ export function PieceEditor({ rt, itemId, panel }: { rt: CanvasRuntime; itemId: 
         <div className="panel-body" role="tree" aria-label="Pieces">{rows.length ? rows : <span className="screens-muted">No pieces</span>}</div>
         {sel && (
           <div className="inspector-section screens-piece-details">
-            <button className="inspector-section-head screens-details-head" aria-expanded={open} aria-label={`Details of ${labelOf(sel)}`} onClick={toggle}>
-              <span className="name">{labelOf(sel)}</span><Icon name="chevron-down" className={`icon${open ? " open" : ""}`} />
+            <button className="inspector-section-head screens-details-head" aria-expanded={open} aria-label={`Details of ${pieceName(sel)}`} onClick={toggle}>
+              <span className="name">{pieceName(sel)}</span><Icon name="chevron-down" className={`icon${open ? " open" : ""}`} />
             </button>
             {open && <Details key={sel.pid} n={sel} size={box?.pid === sel.pid ? box : null} onEdit={(e) => edit(sel.pid, e)} />}
           </div>
