@@ -457,6 +457,15 @@ click @T
 expect dom.cardTitle="Water now, Pricing" dom.cardNotice=null
 ```
 
+```screens id=comment-element-tall
+add_object title=Tall files=fixture:bottom x=0 y=0 width=400 height=6000 as=@A
+add_comment itemId=@A elementId=cta text=Bigger as=@T
+expect doc.@T.at.1>5900
+arrange_items items='[{"itemId":"@A","width":400,"height":5000}]'
+wait doc.@T.at.1<4990
+expect doc.@T.at.1>4900
+```
+
 ```screens id=comment-element-gone
 add_object title=Pricing files=fixture:pieces x=0 y=0 width=400 height=300 as=@A
 add_comment itemId=@A elementId=cta text=Bigger as=@T

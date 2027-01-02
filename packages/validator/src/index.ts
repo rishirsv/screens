@@ -376,17 +376,31 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
     })());
 
     const dropped = fitSaved(active.declared, page.saved).dropped;
-    // A page may repeat an id, such as a list its script fills. The first one that shows stands for it.
-    const found = snap && await within(SETTLE_MS, snap.evaluate(() => {
-      const out: Record<string, [number, number, number, number]> = {};
-      for (const el of document.querySelectorAll("[data-pid]")) {
-        const id = el.getAttribute("data-pid")!; if (out[id]?.[2]) continue;
-        const r = el.getBoundingClientRect(), shows = r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true });
-        out[id] = shows ? [r.left, r.top, r.width, r.height] : [0, 0, 0, 0];
-      }
-      return out;
-    }).catch(() => null));
-    const boxes = found ? new Map(Object.entries(found).map(([id, [x, y, bw, bh]]) => [id, { x: x / page.width, y: y / page.height, w: bw / page.width, h: bh / page.height }])) : null;
+    // Where the pieces are, as parts of the page's real size. A page that repeats an id, such as a list its script fills,
+    // is measured at the first one that shows.
+    const measure = async (): Promise<ReadonlyMap<string, Rect> | null> => {
+      const found = snap && await within(SETTLE_MS, snap.evaluate(async ([fw, fh]) => {
+        // The frame takes a new size a moment after the window does.
+        while (innerWidth !== fw || innerHeight !== fh) await new Promise((r) => setTimeout(r, 10));
+        const out: Record<string, [number, number, number, number]> = {};
+        for (const el of document.querySelectorAll("[data-pid]")) {
+          const id = el.getAttribute("data-pid")!; if (out[id]?.[2]) continue;
+          const r = el.getBoundingClientRect(), shows = r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true });
+          out[id] = shows ? [r.left, r.top, r.width, r.height] : [0, 0, 0, 0];
+        }
+        return out;
+      }, [fullW, fullH] as const).catch(() => null));
+      return found ? new Map(Object.entries(found).map(([id, [x, y, bw, bh]]) => [id, { x: x / page.width, y: y / page.height, w: bw / page.width, h: bh / page.height }])) : null;
+    };
+    // A page larger than its picture is measured after the picture, in a window of its real size.
+    const fullW = Math.max(1, Math.round(page.width)), fullH = Math.max(1, Math.round(page.height)), limited = fullW !== w || fullH !== h;
+    const measureFull = async () => {
+      slot!.w = fullW; slot!.h = fullH;
+      const resized = await within(SETTLE_MS, p.setViewportSize({ width: fullW, height: fullH }).then(() => true, () => false));
+      if (!resized) { reusable = false; return null; }
+      return measure();
+    };
+    const early = limited ? null : await measure();
     try {
       // A crop: the union of the asked pieces' boxes, padded a little and kept inside the viewport.
       const want = page.clip?.filter((id) => /^[a-z][a-z0-9-]{0,23}$/.test(id)) ?? [];
@@ -409,10 +423,12 @@ async function checkOnce(b: Browser, pool: CheckSlot[], isDoomed: () => boolean,
       const bytes = Buffer.from(shot.data, "base64");
       reusable = !active.crashed;
       const size = clip ? { width: Math.round(clip.width * dsf), height: Math.round(clip.height * dsf) } : { width: Math.round(w * dsf), height: Math.round(h * dsf) };
+      const boxes = limited ? await measureFull() : early;
       return { status: "loaded", poster: { bytes, mediaType: page.still ? "image/png" : "image/jpeg", ...size, ...(clip ? { rect: { x: clip.x, y: clip.y, w: clip.width, h: clip.height } } : {}) }, warnings: warnings.list(), declared: active.declared, dropped, boxes };
     } catch {
       warnings.add("poster", "the page loaded but its poster could not be captured");
       reusable = !active.crashed;
+      const boxes = limited ? await measureFull() : early;
       return { status: "loaded", poster: null, warnings: warnings.list(), declared: active.declared, dropped, boxes };
     }
   } finally {
