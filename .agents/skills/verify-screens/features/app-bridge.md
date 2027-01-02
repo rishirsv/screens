@@ -8,7 +8,7 @@ A stand-in host relays MCP Apps messages to the real adapter while the canvas ru
 
 - Both: Copy as image gets a design’s 2x PNG through the relay and puts it on the clipboard. When the host refuses the clipboard, the view hands it the same PNG as a file (`bridge-live`), or reports the failure when the host saves no files (`bridge-claude`).
 
-- `bridge-chat`: in a chat with OpenAI's extensions, Message agent attaches the saved open comments and adds the request to the draft once, without sending. Later edits, new comments and resolves replace the attachment. A comment the person removes in the chat stays out, also after a remount, and removing them all stops the updates. An unsaved comment goes nowhere. The bottom controls stay above a floating message box.
+- `bridge-chat`: in a chat with OpenAI's extensions, Message agent attaches the saved open comments and adds the request to the draft once, without sending. Later edits, new comments and resolves replace the attachment. A comment the person removes in the chat stays out, also after a remount, and removing them all stops the updates. An unsaved comment goes nowhere. Leaving the Screen stops everything still waiting to go to the chat. The bottom controls stay above a floating message box.
 
 - `bridge-chat-claude`: in a chat with standard messages only, Message agent sends one message with the comments in its text, at most 8,000 characters, and never says it was sent. After a refusal it does not try again and offers Copy.
 
@@ -40,7 +40,7 @@ expect last.exports=true last.interact=true last.largeView=true last.copyImage=t
 
 ```screens id=bridge-chat
 probe bridge-chat
-expect last.attached=true last.draftOnce=true last.current=true last.removed=true last.remounted=true last.cleared=true last.unsaved=true last.occluded=true
+expect last.attached=true last.draftOnce=true last.current=true last.removed=true last.remounted=true last.cleared=true last.unsaved=true last.occluded=true last.left=true
 ```
 
 ```screens id=bridge-chat-claude
