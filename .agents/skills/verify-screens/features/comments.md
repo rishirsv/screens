@@ -300,6 +300,14 @@ expect doc.@A.status=open view.comment.showResolved=false dom.@A.pin=shown
 key Escape
 undo
 expect doc.@A.status=resolved doc.@A.comments=2
+click ui:Resolved
+click @A.row
+fault fail-commit storage
+type Lost?
+key Enter
+expect doc.@A.status=resolved pending.failed=1 view.comment.showResolved=false dom.panel=[@A] dom.@A.texts has Lost?
+toast retry
+expect doc.@A.status=open pending.size=0 dom.panel=[@A]
 ```
 
 ```screens id=comment-stack
